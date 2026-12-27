@@ -86,7 +86,8 @@
         <item>Français</item>
         <item>Deutsch</item>
         <item>Italiano</item>
-        <item>Português</item>
+        <item>Português (PT-BR · Patch EN)</item>
+        <item>Português (PT-BR · Patch ES)</item>
     </string-array>
     <string-array name="aspect_ratio_options">
         <item>Pantalla Completa (Ultrawide Hor+)</item>
@@ -196,7 +197,7 @@
     <string name="lang_auto_system">Automático (Sistema)</string>
     <string name="launcher_language_chip_desc">Cambiar idioma del launcher</string>
     <string name="label_game_language">Idioma del Juego:</string>
-    <string name="desc_game_language">Define el idioma Xbox 360 dentro del juego.</string>
+    <string name="desc_game_language">Define el idioma Xbox 360 dentro del juego. Los parches de traducción PT-BR (como Tokyo Games / XEX Brasil RGH) usan la ranura EN o ES y se detectan automáticamente (Base 1.0 y TU2 soportados).</string>
     <string name="label_aspect_ratio">Proporción de Pantalla:</string>
     <string name="desc_aspect_ratio">Pantalla Completa usa parches Hor+ sin estirar; 16:9 conserva el formato original.</string>
     <string name="section_gpu_driver">DRIVER GRÁFICO GPU (ADRENOTOOLS)</string>

@@ -21,7 +21,11 @@
 #include <rex/ui/windowed_app.h>
 #include <rex/ui/windowed_app_context_sdl.h>
 
+#if defined(DANTES_TU2_BUILD)
+#include "generated/tu2/dantes_inferno_init.h"
+#else
 #include "generated/default/dantes_inferno_init.h"
+#endif
 #include "dantes_inferno_app.h"
 #include "dantes_driver.h"
 
@@ -248,6 +252,7 @@ void ApplyGraphicsConfig() {
   // and hard geometryShader/fillModeNonSolid device rejections on ARM Mali-G57/Valhall GPUs.
   rex::cvar::SetFlagByName("vulkan_require_geometry_shader", "false");
   rex::cvar::SetFlagByName("vulkan_require_fill_mode_non_solid", "false");
+  rex::cvar::SetFlagByName("vulkan_require_vertex_pipeline_stores_and_atomics", "false");
   rex::cvar::SetFlagByName("vulkan_sparse_shared_memory", "false");
   rex::cvar::SetFlagByName("gpu_allow_invalid_fetch_constants", "true");
   rex::cvar::SetFlagByName("render_target_path_vulkan", "fbo");
@@ -385,6 +390,7 @@ int RunWindowedApp(int argc, char** argv) {
 
   rex::cvar::SetFlagByName("vulkan_require_geometry_shader", "false");
   rex::cvar::SetFlagByName("vulkan_require_fill_mode_non_solid", "false");
+  rex::cvar::SetFlagByName("vulkan_require_vertex_pipeline_stores_and_atomics", "false");
   rex::cvar::SetFlagByName("async_shader_compilation", "true");
   rex::cvar::SetFlagByName("vulkan_async_skip_incomplete_frames", "false");
   rex::cvar::SetFlagByName("gpu_allow_invalid_fetch_constants", "true");
@@ -642,6 +648,7 @@ void ApplyPostGpuPluginConfig() {
   // Critical Adreno / Mali / Qualcomm OEM & Turnip stability/performance GPU cvars
   apply_flag("vulkan_require_geometry_shader", "false");
   apply_flag("vulkan_require_fill_mode_non_solid", "false");
+  apply_flag("vulkan_require_vertex_pipeline_stores_and_atomics", "false");
   apply_flag("vulkan_sparse_shared_memory", "false");
   apply_flag("gpu_allow_invalid_fetch_constants", "true");
   apply_flag("render_target_path_vulkan", "fbo");
@@ -801,8 +808,9 @@ Java_com_dantesinferno_game_MainActivity_nativeOnIsoPicked(JNIEnv* env, jobject 
   const char* native_str = env->GetStringUTFChars(path, nullptr);
   if (native_str) {
     setenv("DANTES_INSTALL_ISO", native_str, 1);
+    setenv("DANTES_FORCE_ISO_REINSTALL", "1", 1);
     dantes::android::SetPendingIsoPath(native_str);
-    MAIN_LOGI("JNI: setenv DANTES_INSTALL_ISO=%s", native_str);
+    MAIN_LOGI("JNI: setenv DANTES_INSTALL_ISO=%s (force_reinstall=1)", native_str);
     env->ReleaseStringUTFChars(path, native_str);
   }
 }

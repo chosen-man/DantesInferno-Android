@@ -362,6 +362,13 @@ public class TitleActivity extends AppCompatActivity {
             return;
         }
 
+        XexInspector.Result inspect = XexInspector.inspectDirectory(GameConfigManager.getGameDir(this));
+        if (MainActivity.isDifferentEngineLoaded(inspect.nativeLibraryName())) {
+            Toast.makeText(this, R.string.restarting_clean_process, Toast.LENGTH_SHORT).show();
+            RestartActivity.restart(this);
+            return;
+        }
+
         launchGame(null);
     }
 
@@ -428,9 +435,19 @@ public class TitleActivity extends AppCompatActivity {
             if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
                 String resolved = GameConfigManager.resolveTreeUriToPath(data.getData());
                 if (resolved != null) {
+                    XexInspector.Result inspect = XexInspector.inspectDirectory(new File(resolved));
+                    if (inspect.mode == XexInspector.EngineMode.INVALID) {
+                        Toast.makeText(this, R.string.folder_missing_xex, Toast.LENGTH_LONG).show();
+                        return;
+                    }
                     GameConfigManager.saveCustomGamePath(this, resolved);
                     updateUiState();
-                    Toast.makeText(this, getString(R.string.folder_linked_success, resolved), Toast.LENGTH_LONG).show();
+                    String edition = inspect.useTu2Engine() ? "TU2 / PT-BR RGH" : "Base 1.0";
+                    Toast.makeText(this, getString(R.string.folder_linked_success, resolved)
+                            + " (" + edition + ")", Toast.LENGTH_LONG).show();
+                    if (MainActivity.isDifferentEngineLoaded(inspect.nativeLibraryName())) {
+                        RestartActivity.restart(this);
+                    }
                 } else {
                     Toast.makeText(this, R.string.folder_missing_xex, Toast.LENGTH_LONG).show();
                 }
@@ -558,6 +575,7 @@ public class TitleActivity extends AppCompatActivity {
 
         Intent intent = new Intent(TitleActivity.this, MainActivity.class);
         if (isoPath != null && !isoPath.isEmpty()) {
+            GameConfigManager.clearCustomGamePath(this);
             intent.putExtra(GameConfigManager.EXTRA_ISO_PATH, isoPath);
         }
         startActivity(intent);

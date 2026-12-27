@@ -216,7 +216,8 @@
         <item>Français</item>
         <item>Deutsch</item>
         <item>Italiano</item>
-        <item>Português</item>
+        <item>Português (PT-BR · Patch EN)</item>
+        <item>Português (PT-BR · Patch ES)</item>
     </string-array>
     <string-array name="aspect_ratio_options">
         <item>На весь экран (Ultrawide Hor+)</item>
@@ -241,7 +242,7 @@
     <string name="lang_auto_system">Авто (Система)</string>
     <string name="launcher_language_chip_desc">Сменить язык лаунчера</string>
     <string name="label_game_language">Язык игры:</string>
-    <string name="desc_game_language">Задаёт язык Xbox 360 внутри игры.</string>
+    <string name="desc_game_language">Задаёт язык Xbox 360 внутри игры. Патчи перевода PT-BR (Tokyo Games / XEX Brasil RGH) используют слот EN или ES; поддерживаются образы Base 1.0 и TU2.</string>
     <string name="label_aspect_ratio">Соотношение сторон:</string>
     <string name="desc_aspect_ratio">На весь экран — расширенный обзор Hor+ без растяжения. 16:9 сохраняет исходные пропорции.</string>
     <string name="label_touch_camera_swipe">Управление камерой жестами</string>

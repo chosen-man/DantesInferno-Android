@@ -216,7 +216,8 @@
         <item>Français</item>
         <item>Deutsch</item>
         <item>Italiano</item>
-        <item>Português</item>
+        <item>Português (PT-BR · Patch EN)</item>
+        <item>Português (PT-BR · Patch ES)</item>
     </string-array>
     <string-array name="aspect_ratio_options">
         <item>Tela Cheia (Ultrawide Hor+)</item>
@@ -241,7 +242,7 @@
     <string name="lang_auto_system">Automático (Sistema)</string>
     <string name="launcher_language_chip_desc">Alterar idioma do launcher</string>
     <string name="label_game_language">Idioma do Jogo:</string>
-    <string name="desc_game_language">Define o idioma Xbox 360 dentro do jogo.</string>
+    <string name="desc_game_language">Define o idioma Xbox 360 dentro do jogo. Traduções PT-BR (como Tokyo Games / XEX Brasil RGH) usam o slot EN ou ES e o motor detecta automaticamente ROMs Base 1.0 e TU2.</string>
     <string name="label_aspect_ratio">Proporção de Tela:</string>
     <string name="desc_aspect_ratio">Tela Cheia usa patches Hor+ sem esticar; 16:9 mantém o formato original.</string>
     <string name="label_touch_camera_swipe">Deslizar para Mover Câmera</string>

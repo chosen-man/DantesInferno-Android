@@ -462,6 +462,10 @@ void LogTextureCompressionSupport() {
              features.textureCompressionETC2 ? "SUPPORTED (1)" : "NOT SUPPORTED (0)");
         LOGI("  textureCompressionASTC_LDR: %s",
              features.textureCompressionASTC_LDR ? "SUPPORTED (1)" : "NOT SUPPORTED (0)");
+        LOGI("  independentBlend=%d fragmentStores=%d vertexPipelineStores=%d geometryShader=%d fillModeNonSolid=%d",
+             int(features.independentBlend), int(features.fragmentStoresAndAtomics),
+             int(features.vertexPipelineStoresAndAtomics), int(features.geometryShader),
+             int(features.fillModeNonSolid));
 
         if (!features.textureCompressionBC) {
           LOGW("CRITICAL WARNING: Driver does NOT report BC texture compression! "

@@ -31,6 +31,7 @@ android {
                 )
                 targets(
                     "dantes_inferno",
+                    "dantes_inferno_tu2",
                     "main_hook",
                     "hook_impl",
                     "file_redirect_hook",

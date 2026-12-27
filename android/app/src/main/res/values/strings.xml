@@ -216,7 +216,8 @@
         <item>Français</item>
         <item>Deutsch</item>
         <item>Italiano</item>
-        <item>Português</item>
+        <item>Português (PT-BR · Patch EN)</item>
+        <item>Português (PT-BR · Patch ES)</item>
     </string-array>
     <string-array name="aspect_ratio_options">
         <item>Fullscreen (Ultrawide Hor+)</item>
@@ -241,7 +242,7 @@
     <string name="lang_auto_system">Auto (System)</string>
     <string name="launcher_language_chip_desc">Change launcher language</string>
     <string name="label_game_language">In-Game Language:</string>
-    <string name="desc_game_language">Sets the Xbox 360 language inside the game.</string>
+    <string name="desc_game_language">Sets the Xbox 360 language inside the game. PT-BR translation patches (such as Tokyo Games / XEX Brasil RGH) replace the EN or ES slot and are auto-detected (Base 1.0 &amp; TU2 supported).</string>
     <string name="label_aspect_ratio">Aspect Ratio:</string>
     <string name="desc_aspect_ratio">Fullscreen uses Hor+ patches without stretching; 16:9 keeps the original framing.</string>
     <string name="label_touch_camera_swipe">Swipe to Move Camera</string>

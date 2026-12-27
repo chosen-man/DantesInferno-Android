@@ -434,7 +434,8 @@ bool InstallGameDataFromIso(const std::filesystem::path& iso_path,
                             const std::filesystem::path& game_root,
                             std::atomic<uint64_t>* copied_bytes,
                             std::atomic<uint64_t>* total_bytes,
-                            std::string& error) {
+                            std::string& error,
+                            bool force_overwrite) {
 #if defined(__ANDROID__)
   struct IsoProgressGuard {
     IsoProgressGuard() {
@@ -536,6 +537,16 @@ bool InstallGameDataFromIso(const std::filesystem::path& iso_path,
     }
     return a.start_sector < b.start_sector;
   });
+  if (force_overwrite) {
+    // Clear stale default.xex / default.xexp before overwriting with a newly picked ISO
+    // (including modified/translated ISOs whose patched .viv files keep the exact same size).
+    std::error_code rm_ec;
+    std::filesystem::remove(game_root / "default.xex", rm_ec);
+    std::filesystem::remove(game_root / "DEFAULT.XEX", rm_ec);
+    std::filesystem::remove(game_root / "default.xexp", rm_ec);
+    std::filesystem::remove(game_root / "DEFAULT.XEXP", rm_ec);
+  }
+
   size_t extracted_count = 0;
   for (const auto& f : files) {
     // Always write root default.xex as lowercase so case-sensitive Linux/Android filesystems match.
@@ -543,7 +554,8 @@ bool InstallGameDataFromIso(const std::filesystem::path& iso_path,
                                  ? (game_root / "default.xex")
                                  : (game_root / f.relative_path);
     std::error_code exists_ec;
-    if (std::filesystem::is_regular_file(destination, exists_ec) &&
+    if (!force_overwrite &&
+        std::filesystem::is_regular_file(destination, exists_ec) &&
         std::filesystem::file_size(destination, exists_ec) == f.size && !exists_ec) {
       if (effective_copied) {
         effective_copied->fetch_add(f.size, std::memory_order_relaxed);

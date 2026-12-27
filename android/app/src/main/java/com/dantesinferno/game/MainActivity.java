@@ -51,6 +51,40 @@ public class MainActivity extends SDLActivity {
     public static final String PREF_NAME = "dantes_settings";
 
     private static volatile MainActivity sActiveSession = null;
+    private static volatile String sLoadedEngineLib = null;
+    private String mSelectedEngineLib = null;
+
+    public static boolean isDifferentEngineLoaded(String targetLib) {
+        return sLoadedEngineLib != null && targetLib != null && !sLoadedEngineLib.equals(targetLib);
+    }
+
+    private String resolveSelectedEngineLib() {
+        if (mSelectedEngineLib != null) {
+            return mSelectedEngineLib;
+        }
+        String extraIso = (getIntent() != null)
+                ? getIntent().getStringExtra(GameConfigManager.EXTRA_ISO_PATH) : null;
+        XexInspector.Result res;
+        if (extraIso != null && !extraIso.isEmpty()) {
+            res = XexInspector.inspectIsoPath(extraIso);
+            Log.i(TAG, "Dual-engine ISO probe: lib=" + res.nativeLibraryName()
+                    + " mode=" + res.mode + " (" + res.summary + ")");
+        } else {
+            File gameDir = GameConfigManager.getGameDir(this);
+            res = XexInspector.prepareDirectoryForLaunch(gameDir);
+            Log.i(TAG, "Dual-engine dir probe (" + gameDir.getAbsolutePath() + "): lib="
+                    + res.nativeLibraryName() + " mode=" + res.mode + " (" + res.summary + ")");
+        }
+        String chosen = res.nativeLibraryName();
+        File soFile = new File(getApplicationInfo().nativeLibraryDir, "lib" + chosen + ".so");
+        if (!soFile.isFile()) {
+            Log.w(TAG, "Requested engine library " + soFile.getName() + " missing; falling back to " + XexInspector.LIB_BASE);
+            chosen = XexInspector.LIB_BASE;
+        }
+        mSelectedEngineLib = chosen;
+        sLoadedEngineLib = chosen;
+        return mSelectedEngineLib;
+    }
 
     // Dedicated single-threaded FIFO executor for nativeSetPaused() so AudioSystem::Pause() /
     // XmaDecoder::Pause() stay strictly ordered without ever blocking the Android UI thread (ANR).
@@ -292,7 +326,7 @@ public class MainActivity extends SDLActivity {
         return new String[] {
             "c++_shared",
             "rexruntimerd",
-            "dantes_inferno"
+            resolveSelectedEngineLib()
         };
     }
 
@@ -303,7 +337,7 @@ public class MainActivity extends SDLActivity {
 
     @Override
     protected String getMainSharedObject() {
-        return getApplicationInfo().nativeLibraryDir + "/libdantes_inferno.so";
+        return getApplicationInfo().nativeLibraryDir + "/lib" + resolveSelectedEngineLib() + ".so";
     }
 
     @Override
@@ -1018,17 +1052,20 @@ public class MainActivity extends SDLActivity {
     }
 
     private void locateGameData() {
+        String extraIso = getIntent().getStringExtra(GameConfigManager.EXTRA_ISO_PATH);
+        if (extraIso != null && !extraIso.isEmpty()) {
+            File targetDir = new File(getExternalFilesDir(null), "game");
+            Log.i(TAG, "ISO installation/reinstall requested; targeting writable game root: " + targetDir.getAbsolutePath());
+            GameConfigManager.saveCustomGamePath(this, targetDir.getAbsolutePath());
+            setGameRootEnv(targetDir.getAbsolutePath());
+            return;
+        }
+
         File dir = GameConfigManager.getGameDir(this);
         File foundDir = (GameConfigManager.findDefaultXexInDir(dir) != null) ? dir : null;
-
-        String extraIso = getIntent().getStringExtra(GameConfigManager.EXTRA_ISO_PATH);
         if (foundDir != null) {
             Log.i(TAG, "Found game data directory: " + foundDir.getAbsolutePath());
             setGameRootEnv(foundDir.getAbsolutePath());
-        } else if (extraIso != null && !extraIso.isEmpty()) {
-            File targetDir = new File(getExternalFilesDir(null), "game");
-            Log.i(TAG, "No extracted game data yet; setting target game root for ISO installer: " + targetDir.getAbsolutePath());
-            setGameRootEnv(targetDir.getAbsolutePath());
         } else {
             promptSelectGameDirectory();
         }
@@ -1064,6 +1101,12 @@ public class MainActivity extends SDLActivity {
                 String path = GameConfigManager.resolveTreeUriToPath(uri);
                 if (path != null) {
                     GameConfigManager.saveCustomGamePath(this, path);
+                    XexInspector.Result inspect = XexInspector.prepareDirectoryForLaunch(new File(path));
+                    if (isDifferentEngineLoaded(inspect.nativeLibraryName())) {
+                        Toast.makeText(this, R.string.restarting_clean_process, Toast.LENGTH_SHORT).show();
+                        RestartActivity.restart(this);
+                        return;
+                    }
                     setGameRootEnv(path);
                     Toast.makeText(this, getString(R.string.folder_linked_success, path), Toast.LENGTH_SHORT).show();
                 } else {

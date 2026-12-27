@@ -35,14 +35,16 @@ void SetLastBootError(const std::string& error);
 std::string GetLastBootError();
 
 // Extracts every file of the disc image's game partition into game_root.
-// copied_bytes / total_bytes may be null (headless use). Files already
-// present with the correct size are skipped, so an interrupted extraction
-// resumes instead of starting over.
+// copied_bytes / total_bytes may be null (headless use). When force_overwrite
+// is false, files already present with the same size are skipped (fast resume).
+// When force_overwrite is true (e.g. reinstalling a modified/translated ISO),
+// all files are overwritten even when byte sizes match.
 bool InstallGameDataFromIso(const std::filesystem::path& iso_path,
                             const std::filesystem::path& game_root,
                             std::atomic<uint64_t>* copied_bytes,
                             std::atomic<uint64_t>* total_bytes,
-                            std::string& error);
+                            std::string& error,
+                            bool force_overwrite = false);
 
 void ShowIsoInstallWizard(rex::ui::ImGuiDrawer* drawer,
                           rex::PathConfig runtime_paths,

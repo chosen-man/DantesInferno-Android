@@ -141,6 +141,14 @@ public class GameConfigManager {
         if (nativeRendererCache.exists()) {
             size += calculateDirectorySize(nativeRendererCache);
         }
+        File persistentShaderCacheTu2 = new File(context.getFilesDir(), "shader_cache_tu2");
+        if (persistentShaderCacheTu2.exists()) {
+            size += calculateDirectorySize(persistentShaderCacheTu2);
+        }
+        File nativeRendererCacheTu2 = new File(context.getFilesDir(), "dante_native_cache_tu2");
+        if (nativeRendererCacheTu2.exists()) {
+            size += calculateDirectorySize(nativeRendererCacheTu2);
+        }
         return size;
     }
 
@@ -185,6 +193,14 @@ public class GameConfigManager {
         File nativeRendererCache = new File(context.getFilesDir(), "dante_native_cache");
         if (nativeRendererCache.exists()) {
             ok &= deleteDirectoryContents(nativeRendererCache);
+        }
+        File persistentShaderCacheTu2 = new File(context.getFilesDir(), "shader_cache_tu2");
+        if (persistentShaderCacheTu2.exists()) {
+            ok &= deleteDirectoryContents(persistentShaderCacheTu2);
+        }
+        File nativeRendererCacheTu2 = new File(context.getFilesDir(), "dante_native_cache_tu2");
+        if (nativeRendererCacheTu2.exists()) {
+            ok &= deleteDirectoryContents(nativeRendererCacheTu2);
         }
         return ok;
     }
@@ -701,7 +717,11 @@ public class GameConfigManager {
     }
 
     // Xbox 360 XLanguage values from rex/system/xcontent.h:
-    // 1=English, 3=German, 4=French, 5=Spanish, 6=Italian, 9=Portuguese, 12=Russian
+    // 1=English, 3=German, 4=French, 5=Spanish, 6=Italian, 12=Russian
+    // Note: Retail Xbox 360 Dante's Inferno discs do not contain native XLanguage=9
+    // (Portuguese). Community PT-BR translation patches (such as Tokyo Games / XEX Brasil)
+    // replace the English (1) or Spanish (5) text bank, so PT-BR options map directly to
+    // the active patch slot instead of dead ID 9.
     public static int resolveXboxLanguageId(Context context) {
         int idx = getGameLanguageIdx(context);
         switch (idx) {
@@ -710,12 +730,13 @@ public class GameConfigManager {
             case 3: return 4; // French
             case 4: return 3; // German
             case 5: return 6; // Italian
-            case 6: return 9; // Portuguese
+            case 6: return 1; // Português (PT-BR · Patch EN - Tokyo Games / XEX Brasil)
+            case 7: return 5; // Português (PT-BR · Patch ES)
             case 0:
             default: {
                 String lang = java.util.Locale.getDefault().getLanguage().toLowerCase(java.util.Locale.US);
                 if (lang.startsWith("es")) return 5;
-                if (lang.startsWith("pt")) return 9;
+                if (lang.startsWith("pt")) return 1; // PT-BR RGH patches replace English slot
                 if (lang.startsWith("fr")) return 4;
                 if (lang.startsWith("de")) return 3;
                 if (lang.startsWith("it")) return 6;
@@ -738,6 +759,11 @@ public class GameConfigManager {
     public static void saveCustomGamePath(Context context, String path) {
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
                .edit().putString(PREF_CUSTOM_GAME_PATH, path).apply();
+    }
+
+    public static void clearCustomGamePath(Context context) {
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+               .edit().remove(PREF_CUSTOM_GAME_PATH).apply();
     }
 
     /**
@@ -842,6 +868,7 @@ public class GameConfigManager {
         sb.append("vulkan_sparse_shared_memory = false\n");
         sb.append("vulkan_require_geometry_shader = false\n");
         sb.append("vulkan_require_fill_mode_non_solid = false\n");
+        sb.append("vulkan_require_vertex_pipeline_stores_and_atomics = false\n");
         sb.append("gpu_allow_invalid_fetch_constants = true\n");
         sb.append("render_target_path_vulkan = \"fbo\"\n");
         sb.append("gamma_render_target_as_unorm16 = false\n");

@@ -260,6 +260,30 @@ bool VulkanDevice::Initialize(void* hwnd, uint32_t width, uint32_t height) {
 #endif
 
   impl_->factory->CreateDeviceAndContextsVk(engine_ci, &impl_->device, &impl_->context);
+#if defined(__ANDROID__)
+  if (!impl_->device || !impl_->context) {
+    // Fallback for lower-RAM / tighter maxMemoryAllocationSize GPUs (e.g. budget Mali devices):
+    // retry with a smaller dynamic heap and descriptor pool while keeping all features OPTIONAL.
+    REXLOG_WARN("VulkanDevice: 192 MB dynamic heap init failed; retrying with 96 MB mobile fallback");
+    engine_ci.DynamicHeapSize = 96u << 20;
+    engine_ci.DynamicHeapPageSize = 2u << 20;
+    engine_ci.UploadHeapPageSize = 2u << 20;
+    engine_ci.MainDescriptorPoolSize = Diligent::VulkanDescriptorPoolSize{
+        8192,   // MaxDescriptorSets
+        8192,   // NumSeparateSamplerDescriptors
+        4096,   // NumCombinedSamplerDescriptors
+        12288,  // NumSampledImageDescriptors
+        512,    // NumStorageImageDescriptors
+        8192,   // NumUniformBufferDescriptors
+        8192,   // NumStorageBufferDescriptors
+        512,    // NumUniformTexelBufferDescriptors
+        512,    // NumStorageTexelBufferDescriptors
+        128,    // NumInputAttachmentDescriptors
+        0       // NumAccelStructDescriptors
+    };
+    impl_->factory->CreateDeviceAndContextsVk(engine_ci, &impl_->device, &impl_->context);
+  }
+#endif
   if (!impl_->device || !impl_->context) {
     REXLOG_ERROR("VulkanDevice: Failed to create Vulkan device/context");
     Shutdown();

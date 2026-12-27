@@ -20,7 +20,12 @@
 #include <android/log.h>
 #endif
 
+#if defined(DANTES_TU2_BUILD)
+#include <rex/memory/utils.h>
+#include "dantes_inferno_tu2_hooks.h"
+#else
 #include "dantes_inferno_hooks.h"
+#endif
 
 REXCVAR_DEFINE_DOUBLE(time_scalar, 1.0, "Gameplay",
                       "Guest time scaling factor (1.0 = normal, 50.0 = fast-forward)");
@@ -251,7 +256,11 @@ class DantesInfernoApp : public rex::ReXApp {
           (internal_dir && *internal_dir)
               ? std::filesystem::path(internal_dir)
               : std::filesystem::path("/data/user/0/com.dantesinferno.game/files");
+#if defined(DANTES_TU2_BUILD)
+      std::filesystem::path internal_cache = internal_base / "shader_cache_tu2";
+#else
       std::filesystem::path internal_cache = internal_base / "shader_cache";
+#endif
       if (std::filesystem::create_directories(internal_cache, ec) ||
           std::filesystem::is_directory(internal_cache, ec)) {
         paths.cache_root = internal_cache;
@@ -285,18 +294,23 @@ class DantesInfernoApp : public rex::ReXApp {
                         dantes::IsGameDataInstalled(game_root) ? 1 : 0);
 #endif
 
-    if (!dantes::IsGameDataInstalled(game_root)) {
+    const char* force_reinstall_env = std::getenv("DANTES_FORCE_ISO_REINSTALL");
+    const bool force_iso_reinstall =
+        (force_reinstall_env != nullptr && force_reinstall_env[0] == '1');
+    if (!dantes::IsGameDataInstalled(game_root) || force_iso_reinstall) {
       if (const char* iso = std::getenv("DANTES_INSTALL_ISO");
           iso != nullptr && *iso != '\0') {
         std::string error;
 #if defined(__ANDROID__)
         __android_log_print(ANDROID_LOG_INFO, "DantesApp",
-                            "Attempting automatic install from DANTES_INSTALL_ISO='%s' to '%s'",
-                            iso, game_root.string().c_str());
+                            "Attempting automatic install from DANTES_INSTALL_ISO='%s' to '%s' (force=%d)",
+                            iso, game_root.string().c_str(), force_iso_reinstall ? 1 : 0);
 #endif
-        REXLOG_INFO("Installing game data from DANTES_INSTALL_ISO={}", iso);
+        REXLOG_INFO("Installing game data from DANTES_INSTALL_ISO={} (force={})",
+                    iso, force_iso_reinstall);
         dantes::WriteBootDiagnosticLine(std::string("ISO install started -> ") + game_root.string());
-        if (!dantes::InstallGameDataFromIso(iso, game_root, nullptr, nullptr, error)) {
+        if (!dantes::InstallGameDataFromIso(iso, game_root, nullptr, nullptr, error,
+                                            force_iso_reinstall)) {
 #if defined(__ANDROID__)
           __android_log_print(ANDROID_LOG_ERROR, "DantesApp",
                               "Automated game data installation failed: %s", error.c_str());
@@ -308,6 +322,8 @@ class DantesInfernoApp : public rex::ReXApp {
 #if defined(__ANDROID__)
           __android_log_print(ANDROID_LOG_INFO, "DantesApp",
                               "Automated game data installation succeeded!");
+          unsetenv("DANTES_FORCE_ISO_REINSTALL");
+          unsetenv("DANTES_INSTALL_ISO");
 #endif
           dantes::WriteBootDiagnosticLine("ISO install succeeded");
         }
@@ -351,9 +367,11 @@ class DantesInfernoApp : public rex::ReXApp {
     rex::cvar::SetFlagByName("mnk_mode", "false");
 
     // Adreno/Mali Vulkan driver stability & performance: disable sparse residency, UNORM16 FSI fallback,
-    // debug callbacks, and geometryShader/fillModeNonSolid hard requirements (Mali-G57/Valhall compatibility).
+    // debug callbacks, and geometryShader/fillModeNonSolid/vertexPipelineStoresAndAtomics hard requirements
+    // (ARM Mali-G57/G68/Valhall compatibility).
     rex::cvar::SetFlagByName("vulkan_require_geometry_shader", "false");
     rex::cvar::SetFlagByName("vulkan_require_fill_mode_non_solid", "false");
+    rex::cvar::SetFlagByName("vulkan_require_vertex_pipeline_stores_and_atomics", "false");
     rex::cvar::SetFlagByName("gamma_render_target_as_unorm16", "false");
     rex::cvar::SetFlagByName("vulkan_sparse_shared_memory", "false");
     rex::cvar::SetFlagByName("vulkan_log_debug_messages", "false");
@@ -418,9 +436,23 @@ class DantesInfernoApp : public rex::ReXApp {
 
   void OnPreLaunchModule() override {
     uint8_t* membase = runtime()->memory()->virtual_membase();
-
+#if defined(DANTES_TU2_BUILD)
+    g_guest_membase = membase;
+    const uint32_t tu2_insn =
+        rex::memory::load_and_swap<uint32_t>(membase + 0x82879110u);
+    if (tu2_insn != 0x3C8082CEu) {
+      std::string msg =
+          "Title Update 2 executable marker mismatch (expected 0x3C8082CE at 0x82879110). "
+          "Check default.xex / default.xexp in " + game_data_root().string();
+      dantes::SetLastBootError(msg);
+      REXLOG_CRITICAL("{}", msg);
+    }
+    // Clear TU2 fiber-switch callback slot (prevents save/load fiber crash)
+    *reinterpret_cast<uint32_t*>(membase + 0x82CE68E4u) = 0u;
+#else
     auto* ptr = reinterpret_cast<uint32_t*>(membase + 0x82B101E4);
     *ptr = 0u;
+#endif
   }
 
   void OnPostSetup() override {
@@ -508,7 +540,11 @@ class DantesInfernoApp : public rex::ReXApp {
           (internal_dir && *internal_dir)
               ? std::filesystem::path(internal_dir)
               : std::filesystem::path("/data/user/0/com.dantesinferno.game/files");
+#if defined(DANTES_TU2_BUILD)
+      std::filesystem::path cache_dir = internal_base / "dante_native_cache_tu2";
+#else
       std::filesystem::path cache_dir = internal_base / "dante_native_cache";
+#endif
       std::error_code ec;
       std::filesystem::create_directories(cache_dir, ec);
       if (renderer::Start(window(), cache_dir, err)) {

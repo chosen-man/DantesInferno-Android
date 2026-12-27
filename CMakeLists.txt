@@ -211,6 +211,128 @@ extern const size_t kGlyphIconFileCount = 0;
             gsl_alloc_hook
         )
     endif()
+
+    # Optional Title Update 2 (TU2, 0xD70000) dual-engine module built alongside
+    # Base 1.0 (0xBA0000) so decrypted/standalone TU2 RGH releases (e.g. PT-BR
+    # translation patches) and Base+TU2 installs boot natively without modifying
+    # or risking the verified Base 1.0 libdantes_inferno.so binary.
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/generated/tu2/sources.cmake")
+        include("${CMAKE_CURRENT_SOURCE_DIR}/generated/tu2/sources.cmake")
+        set(TU2_GENERATED_SOURCES ${GENERATED_SOURCES})
+
+        add_library(dantes_inferno_tu2_recomp OBJECT ${TU2_GENERATED_SOURCES})
+        target_compile_definitions(dantes_inferno_tu2_recomp PRIVATE
+            REXGLUE_BUILD_CONFIG="Release"
+            __ANDROID__
+            DANTES_TU2_BUILD
+        )
+        target_include_directories(dantes_inferno_tu2_recomp PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src"
+            "${CMAKE_CURRENT_SOURCE_DIR}/generated/tu2"
+        )
+        target_link_libraries(dantes_inferno_tu2_recomp PRIVATE rex::runtime)
+        target_precompile_headers(dantes_inferno_tu2_recomp PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/generated/tu2/dantes_inferno_pch.h"
+        )
+        set_target_properties(dantes_inferno_tu2_recomp PROPERTIES
+            CXX_VISIBILITY_PRESET hidden
+            VISIBILITY_INLINES_HIDDEN TRUE
+        )
+
+        set(DANTES_ANDROID_TU2_SOURCES
+            src/dantes_driver.cpp
+            src/dantes_main_android.cpp
+            src/dantes_iso_installer.cpp
+            src/rex_app.cpp
+            src/tu2_runtime_hooks.cpp
+            $<TARGET_OBJECTS:dantes_inferno_tu2_recomp>
+        )
+        if(DANTE_NATIVE_ENABLED)
+            set(DANTE_RENDERER_TU2_SOURCES ${DANTE_RENDERER_SOURCES})
+            list(REMOVE_ITEM DANTE_RENDERER_TU2_SOURCES src/renderer/d3d_hooks.cpp)
+            list(APPEND DANTE_RENDERER_TU2_SOURCES src/renderer/d3d_hooks_tu2.cpp)
+            list(APPEND DANTES_ANDROID_TU2_SOURCES ${DANTE_RENDERER_TU2_SOURCES})
+        endif()
+
+        add_library(dantes_inferno_tu2 SHARED ${DANTES_ANDROID_TU2_SOURCES})
+        target_compile_definitions(dantes_inferno_tu2 PRIVATE
+            REXGLUE_BUILD_CONFIG="Release"
+            __ANDROID__
+            DANTES_TU2_BUILD
+        )
+        if(DANTE_NATIVE_ENABLED)
+            target_compile_definitions(dantes_inferno_tu2 PRIVATE
+                DANTESINFERNO_NATIVE_RENDERER
+                PLATFORM_ANDROID=1
+            )
+            target_include_directories(dantes_inferno_tu2 BEFORE PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/rexglue-sdk-src/thirdparty/glslang"
+                "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/rexglue-sdk-src/thirdparty/glslang/StandAlone"
+                "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/rexglue-sdk-src/thirdparty/spirv-headers/include"
+            )
+            target_include_directories(dantes_inferno_tu2 PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/renderer"
+                "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/diligent-core"
+                "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/diligent-core/Graphics"
+                "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/diligent-core/Graphics/GraphicsEngine/interface"
+                "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/diligent-core/Graphics/GraphicsEngineVulkan/interface"
+                "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/diligent-core/Platforms/interface"
+                "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/diligent-core/Platforms/Android/interface"
+                "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/diligent-core/Primitives/interface"
+                "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/diligent-core/Common/interface"
+                "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/diligent-core/ThirdParty/Vulkan-Headers/include"
+                "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/diligent-core/ThirdParty/xxHash"
+                "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/rexglue-sdk-src"
+            )
+            target_link_libraries(dantes_inferno_tu2 PRIVATE
+                Diligent-GraphicsEngineVk-static
+                Diligent-GraphicsTools
+                Diligent-Common
+                volk
+                "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/rexglue-sdk/lib/libxxhashrd.a"
+                "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/rexglue-sdk/lib/libglslangrd.a"
+                "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/rexglue-sdk/lib/libSPIRVrd.a"
+                "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/rexglue-sdk/lib/libMachineIndependentrd.a"
+                "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/rexglue-sdk/lib/libGenericCodeGenrd.a"
+                "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/rexglue-sdk/lib/libOGLCompilerrd.a"
+                "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/rexglue-sdk/lib/libOSDependentrd.a"
+            )
+        endif()
+        target_link_libraries(dantes_inferno_tu2 PRIVATE
+            rex::runtime
+            rex::gpu-xenos
+            android
+            log
+            adrenotools
+            aaudio
+            OpenSLES
+        )
+        target_include_directories(dantes_inferno_tu2 PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src"
+            "${CMAKE_CURRENT_SOURCE_DIR}/generated/tu2"
+            "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/libadrenotools/include"
+            "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/rexglue-sdk/thirdparty/imgui"
+            "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/rexglue-sdk/share/rexglue"
+        )
+        set_target_properties(dantes_inferno_tu2 PROPERTIES
+            CXX_VISIBILITY_PRESET hidden
+            VISIBILITY_INLINES_HIDDEN TRUE
+        )
+        target_link_options(dantes_inferno_tu2 PRIVATE
+            "-Wl,-Bsymbolic-functions"
+            "-Wl,-z,max-page-size=16384"
+        )
+        if(TARGET main_hook)
+            add_dependencies(dantes_inferno_tu2
+                main_hook
+                hook_impl
+                file_redirect_hook
+                gsl_alloc_hook
+            )
+        endif()
+    endif()
 elseif(WIN32)
     list(APPEND DANTESINFERNO_SOURCES src/dantes_inferno.rc)
     add_executable(dantes_inferno WIN32 ${DANTESINFERNO_SOURCES})
@@ -259,10 +381,46 @@ if(NOT MSVC AND (CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64" OR ANDROID
         )
     endif()
 
+    if(TARGET dantes_inferno_tu2)
+        target_compile_options(dantes_inferno_tu2 PRIVATE
+            -march=armv8-a
+            -mtune=cortex-a78
+            -moutline-atomics
+            -O3
+            -fno-semantic-interposition
+            -fomit-frame-pointer
+            -fno-stack-protector
+            -ffp-contract=fast
+            -fno-math-errno
+            -fno-trapping-math
+            -fvectorize
+        )
+    endif()
+    if(TARGET dantes_inferno_tu2_recomp)
+        target_compile_options(dantes_inferno_tu2_recomp PRIVATE
+            -march=armv8-a
+            -mtune=cortex-a78
+            -moutline-atomics
+            -O3
+            -fno-semantic-interposition
+            -fomit-frame-pointer
+            -fno-stack-protector
+            -ffp-contract=fast
+            -fno-math-errno
+            -fno-trapping-math
+            -fvectorize
+        )
+    endif()
+
     # Optimize across the many generated recompilation translation units.
     if(ANDROID AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         target_compile_options(dantes_inferno PRIVATE -flto=thin)
         target_link_options(dantes_inferno PRIVATE -flto=thin -fuse-ld=lld -Wl,--thinlto-jobs=4)
+        if(TARGET dantes_inferno_tu2)
+            target_compile_options(dantes_inferno_tu2 PRIVATE -flto=thin)
+            target_compile_options(dantes_inferno_tu2_recomp PRIVATE -flto=thin)
+            target_link_options(dantes_inferno_tu2 PRIVATE -flto=thin -fuse-ld=lld -Wl,--thinlto-jobs=4)
+        endif()
     else()
         include(CheckIPOSupported)
         check_ipo_supported(RESULT DANTESINFERNO_IPO_SUPPORTED OUTPUT DANTESINFERNO_IPO_ERROR)
