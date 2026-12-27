@@ -96,6 +96,7 @@ class DrawRenderer {
 
   void LogStats();
   std::string DebugSummary() const;
+  bool ConsumeVideoFrameDrawn(uint32_t draws, uint32_t resolves) noexcept;
 
   struct Counts {
     size_t pipelines = 0, uploaded_ranges = 0, missing_textures = 0;

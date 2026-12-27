@@ -247,6 +247,8 @@
     <string name="desc_aspect_ratio">Fullscreen uses Hor+ patches without stretching; 16:9 keeps the original framing.</string>
     <string name="label_touch_camera_swipe">Swipe to Move Camera</string>
     <string name="desc_touch_camera_swipe">Rotate the camera by swiping on the right side of the screen.</string>
+    <string name="label_auto_hide_hud">Auto-Hide Controls (Videos &amp; Idle)</string>
+    <string name="desc_auto_hide_hud">Automatically hides on-screen controls during intro/video cutscenes and after inactivity. Tap anywhere to show them again.</string>
     <string name="label_camera_sensitivity">Touch Camera Sensitivity: %1$d%%</string>
     <string name="btn_reset_hud_layout">↺ Reset HUD Layout</string>
     <string name="hud_layout_reset_toast">HUD layout reset.</string>

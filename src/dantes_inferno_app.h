@@ -4,7 +4,9 @@
 #include <rex/cvar.h>
 #include <rex/chrono/clock.h>
 #include <rex/filesystem.h>
+#include <rex/input/device_assignment.h>
 #include <rex/input/flags.h>
+#include <rex/input/input_system.h>
 #include <rex/ui/keybinds.h>
 #include <rex/ui/imgui_dialog.h>
 #include <rex/graphics/command_processor.h>
@@ -13,6 +15,7 @@
 
 #include <array>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <cstdlib>
 
@@ -165,6 +168,58 @@ void FlushPersistentVkPipelineCache();
 #if defined(__ANDROID__)
 void SetXenosHostRenderingDisabled(bool disabled) noexcept;
 bool IsXenosHostRenderingDisabled() noexcept;
+
+inline bool IsDirectoryWritable(const std::filesystem::path& dir) noexcept {
+  if (dir.empty()) return false;
+  std::error_code ec;
+  std::filesystem::create_directories(dir, ec);
+  if (!std::filesystem::is_directory(dir, ec)) return false;
+  const auto probe = dir / ".dantes_write_probe";
+  std::FILE* fp = std::fopen(probe.c_str(), "wb");
+  if (!fp) return false;
+  std::fclose(fp);
+  std::filesystem::remove(probe, ec);
+  return true;
+}
+
+inline std::filesystem::path ResolveWritableUserDataRoot(
+    const std::filesystem::path& game_root) {
+  std::filesystem::path ext_base =
+      !game_root.empty()
+          ? game_root
+          : std::filesystem::path("/storage/emulated/0/Android/data/com.dantesinferno.game/files");
+  if (ext_base.filename() == "game") {
+    ext_base = ext_base.parent_path();
+  }
+  const std::filesystem::path primary = ext_base / "user_data";
+  if (IsDirectoryWritable(primary)) {
+    return primary;
+  }
+
+  // Fallback for read-only external storage / third-party launchers (e.g. Android 15 / Recompa).
+  if (const char* cfg_dir = std::getenv("DANTES_CONFIG_DIR"); cfg_dir && *cfg_dir) {
+    const std::filesystem::path candidate = std::filesystem::path(cfg_dir) / "user_data";
+    if (candidate != primary && IsDirectoryWritable(candidate)) {
+      WriteBootDiagnosticLine("user_data fallback (config_dir): " + candidate.string());
+      return candidate;
+    }
+  }
+  if (const char* internal_dir = std::getenv("DANTES_INTERNAL_FILES_DIR");
+      internal_dir && *internal_dir) {
+    const std::filesystem::path candidate = std::filesystem::path(internal_dir) / "user_data";
+    if (candidate != primary && IsDirectoryWritable(candidate)) {
+      WriteBootDiagnosticLine("user_data fallback (internal): " + candidate.string());
+      return candidate;
+    }
+  }
+  const std::filesystem::path app_ext =
+      "/storage/emulated/0/Android/data/com.dantesinferno.game/files/user_data";
+  if (app_ext != primary && IsDirectoryWritable(app_ext)) {
+    WriteBootDiagnosticLine("user_data fallback (app_ext): " + app_ext.string());
+    return app_ext;
+  }
+  return primary;
+}
 #endif
 }  // namespace dantes
 
@@ -234,19 +289,11 @@ class DantesInfernoApp : public rex::ReXApp {
     // Without this, the SDK falls back to GetUserFolder() which resolves to /data
     // on Android (no $HOME set), creating "/data/.local" → Permission denied crash.
     if (paths.user_data_root.empty()) {
-      std::filesystem::path ext_base("/storage/emulated/0/Android/data/com.dantesinferno.game/files");
-      if (const char* env_root = std::getenv("DANTES_GAME_ROOT")) {
-        std::filesystem::path p(env_root);
-        // DANTES_GAME_ROOT points to .../files/game, go up to .../files
-        if (p.filename() == "game") {
-          ext_base = p.parent_path();
-        } else {
-          ext_base = p;
-        }
+      std::filesystem::path root_hint = paths.game_data_root;
+      if (const char* env_root = std::getenv("DANTES_GAME_ROOT"); env_root && *env_root) {
+        root_hint = std::filesystem::path(env_root);
       }
-      paths.user_data_root = ext_base / "user_data";
-      std::error_code ec;
-      std::filesystem::create_directories(paths.user_data_root, ec);
+      paths.user_data_root = dantes::ResolveWritableUserDataRoot(root_hint);
       REXLOG_INFO("PATHS: Android user_data_root set to: {}", paths.user_data_root.string());
     }
     if (paths.cache_root.empty()) {
@@ -435,20 +482,53 @@ class DantesInfernoApp : public rex::ReXApp {
   }
 
   void OnPreLaunchModule() override {
+    if (!runtime() || !runtime()->memory()) {
+      dantes::SetLastBootError("Runtime memory unavailable before module launch.");
+      return;
+    }
     uint8_t* membase = runtime()->memory()->virtual_membase();
 #if defined(DANTES_TU2_BUILD)
     g_guest_membase = membase;
+    auto is_range_mapped = [&](uint32_t addr, uint32_t size) -> bool {
+      auto* heap = runtime()->memory()->LookupHeap(addr);
+      if (!heap) return false;
+      auto access = heap->QueryRangeAccess(addr, addr + size - 1u);
+      return (static_cast<uint32_t>(access) &
+              static_cast<uint32_t>(rex::memory::PageAccess::kReadOnly)) != 0;
+    };
+    if (!membase || !is_range_mapped(0x82879110u, 4u)) {
+      std::string msg =
+          "Title Update 2 executable memory at 0x82879110 is not mapped. "
+          "The selected default.xex may be an incompatible Base 1.0 or truncated XEX in " +
+          game_data_root().string();
+      dantes::SetLastBootError(msg);
+      REXLOG_CRITICAL("{}", msg);
+      return;
+    }
     const uint32_t tu2_insn =
         rex::memory::load_and_swap<uint32_t>(membase + 0x82879110u);
     if (tu2_insn != 0x3C8082CEu) {
+      char hexbuf[16];
+      std::snprintf(hexbuf, sizeof(hexbuf), "0x%08X", tu2_insn);
       std::string msg =
-          "Title Update 2 executable marker mismatch (expected 0x3C8082CE at 0x82879110). "
-          "Check default.xex / default.xexp in " + game_data_root().string();
+          std::string("Title Update 2 executable marker mismatch (found ") + hexbuf +
+          ", expected 0x3C8082CE at 0x82879110). Check default.xex / default.xexp in " +
+          game_data_root().string();
       dantes::SetLastBootError(msg);
       REXLOG_CRITICAL("{}", msg);
+      return;
+    }
+    if (!is_range_mapped(0x82CE68E4u, 4u)) {
+      std::string msg =
+          "Title Update 2 fiber slot at 0x82CE68E4 is not mapped in " +
+          game_data_root().string();
+      dantes::SetLastBootError(msg);
+      REXLOG_CRITICAL("{}", msg);
+      return;
     }
     // Clear TU2 fiber-switch callback slot (prevents save/load fiber crash)
     *reinterpret_cast<uint32_t*>(membase + 0x82CE68E4u) = 0u;
+    dantes::WriteBootDiagnosticLine("OnPreLaunchModule(TU2): marker=0x3C8082CE OK");
 #else
     auto* ptr = reinterpret_cast<uint32_t*>(membase + 0x82B101E4);
     *ptr = 0u;
@@ -456,6 +536,18 @@ class DantesInfernoApp : public rex::ReXApp {
   }
 
   void OnPostSetup() override {
+    if (runtime() && runtime()->input_system()) {
+      // Single-player title: route virtual touch pad AND any physical Bluetooth/USB/launcher
+      // gamepad to signed-in offline gamer profile user 0 (fixes "need to sign in to a gamer
+      // profile" when starting with an external controller while the virtual joystick holds slot 0).
+      static_cast<rex::input::InputSystem*>(runtime()->input_system())
+          ->SetDeviceAssignment(std::make_unique<rex::input::SharedAssignment>());
+      REXLOG_INFO("INPUT: SharedAssignment active (all controllers -> signed-in user 0)");
+#if defined(__ANDROID__)
+      dantes::WriteBootDiagnosticLine("Input: SharedAssignment active (all pads -> user 0)");
+#endif
+    }
+
     {
       std::lock_guard<std::mutex> lock(dantes::g_runtime_audio_mutex);
       auto* audio_sys = runtime() ? runtime()->audio_system() : nullptr;

@@ -214,6 +214,8 @@
     <string name="section_virtual_controls">CONTROLES VIRTUALES EN PANTALLA</string>
     <string name="label_show_touch_controls">Mostrar Controles Táctiles</string>
     <string name="desc_show_touch_controls">Desactívalo si juegas con mando Bluetooth o USB-C.</string>
+    <string name="label_auto_hide_hud">Ocultar Controles Automáticamente (Videos e Inactividad)</string>
+    <string name="desc_auto_hide_hud">Oculta los controles en pantalla durante videos, cinemáticas o inactividad. Toca cualquier parte de la pantalla para mostrarlos de nuevo.</string>
     <string name="label_touch_camera_swipe">Deslizar para Mover Cámara</string>
     <string name="desc_touch_camera_swipe">Permite girar la cámara deslizando en el área derecha de la pantalla.</string>
     <string name="label_camera_sensitivity">Sensibilidad de Cámara Táctil: %1$d%%</string>

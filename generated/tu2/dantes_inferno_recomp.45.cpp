@@ -19920,6 +19920,7 @@ loc_825BF604:
 
 DEFINE_REX_FUNC(sub_825CF6A0) {
 	REX_FUNC_PROLOGUE();
+	FiberJmpGuard fiber_jmp_guard_;
 	uint32_t ea{};
 	// mflr r12
 	ctx.r12.u64 = ctx.lr;
@@ -19955,12 +19956,13 @@ DEFINE_REX_FUNC(sub_825CF6A0) {
 	REX_STORE_U32(ctx.r1.u32 + 80, ctx.r10.u32);
 	// bl 0x82879110
 	ctx.lr = 0x825CF6E0;
-	g_setjmp_ctx_addr = ctx.r3.u32;
-	sub_82879110(ctx, base);
 	{
-		int fiber_ret = setjmp(g_fiber_jmp_buf);
-		if (fiber_ret != 0) {
-			FiberRestoreContext(ctx, base);
+		const uint32_t fiber_ctx_ea = ctx.r3.u32;
+		sub_82879110(ctx, base);
+		if (jmp_buf* fiber_jb = fiber_jmp_guard_.arm(fiber_ctx_ea, ctx)) {
+			if (setjmp(*fiber_jb) != 0) {
+				FiberRestoreContext(ctx, base);
+			}
 		}
 	}
 	// lwz r31,1492(r1)

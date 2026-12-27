@@ -52,6 +52,7 @@
 #include <unistd.h>
 namespace dantes {
 void NotifyNativeFramePresented() noexcept;
+void ReportHudSceneFrame(uint32_t draws, bool fullscreen_video) noexcept;
 }  // namespace dantes
 #endif
 
@@ -2699,6 +2700,12 @@ void AfterSwap(const CallArgs& a, const uint8_t* base, bool log_next_frame) {
     }
     g_button_glyphs->SetStyle(style);
   }
+#if defined(__ANDROID__)
+  {
+    const bool frame_had_video = g_draw_renderer && g_draw_renderer->ConsumeVideoFrameDrawn(g_swap_draws, g_swap_resolves);
+    dantes::ReportHudSceneFrame(g_swap_draws, frame_had_video && g_swap_draws <= 12u);
+  }
+#endif
   g_swap_draws = g_swap_resolves = g_swap_dest_info_missing = g_swap_new_targets = 0;
   if (g_dump_this_frame && found) {
     DumpTexturePng(g_device->RenderDevice(), g_device->Context(), it->second.texture,

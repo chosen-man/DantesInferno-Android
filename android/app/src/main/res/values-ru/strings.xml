@@ -247,6 +247,8 @@
     <string name="desc_aspect_ratio">На весь экран — расширенный обзор Hor+ без растяжения. 16:9 сохраняет исходные пропорции.</string>
     <string name="label_touch_camera_swipe">Управление камерой жестами</string>
     <string name="desc_touch_camera_swipe">Проведите пальцем по правой части экрана, чтобы повернуть камеру.</string>
+    <string name="label_auto_hide_hud">Автоскрытие кнопок (видео и бездействие)</string>
+    <string name="desc_auto_hide_hud">Автоматически скрывает экранные кнопки во время видеороликов, заставок и бездействия. Коснитесь экрана, чтобы вернуть их.</string>
     <string name="label_camera_sensitivity">Чувствительность камеры: %1$d%%</string>
     <string name="btn_reset_hud_layout">↺ Сбросить расположение кнопок</string>
     <string name="hud_layout_reset_toast">Размеры и положение элементов сброшены.</string>

@@ -28498,6 +28498,7 @@ loc_827EDD18:
 
 DEFINE_REX_FUNC(sub_827F1F40) {
 	REX_FUNC_PROLOGUE();
+	FiberJmpGuard fiber_jmp_guard_;
 	uint32_t ea{};
 	// mflr r12
 	ctx.r12.u64 = ctx.lr;
@@ -28545,12 +28546,13 @@ DEFINE_REX_FUNC(sub_827F1F40) {
 	REX_STORE_U32(ctx.r1.u32 + 584, ctx.r10.u32);
 	// bl 0x82879110
 	ctx.lr = 0x827F1F94;
-	g_setjmp_ctx_addr = ctx.r3.u32;
-	sub_82879110(ctx, base);
 	{
-		int fiber_ret = setjmp(g_fiber_jmp_buf);
-		if (fiber_ret != 0) {
-			FiberRestoreContext(ctx, base);
+		const uint32_t fiber_ctx_ea = ctx.r3.u32;
+		sub_82879110(ctx, base);
+		if (jmp_buf* fiber_jb = fiber_jmp_guard_.arm(fiber_ctx_ea, ctx)) {
+			if (setjmp(*fiber_jb) != 0) {
+				FiberRestoreContext(ctx, base);
+			}
 		}
 	}
 	// cmpwi r3,0
@@ -29039,6 +29041,7 @@ loc_82804168:
 
 DEFINE_REX_FUNC(sub_828075D0) {
 	REX_FUNC_PROLOGUE();
+	FiberJmpGuard fiber_jmp_guard_;
 	uint32_t ea{};
 	// mflr r12
 	ctx.r12.u64 = ctx.lr;
@@ -29077,12 +29080,13 @@ loc_82807604:
 loc_8280760C:
 	// bl 0x82879110
 	ctx.lr = 0x82807610;
-	g_setjmp_ctx_addr = ctx.r3.u32;
-	sub_82879110(ctx, base);
 	{
-		int fiber_ret = setjmp(g_fiber_jmp_buf);
-		if (fiber_ret != 0) {
-			FiberRestoreContext(ctx, base);
+		const uint32_t fiber_ctx_ea = ctx.r3.u32;
+		sub_82879110(ctx, base);
+		if (jmp_buf* fiber_jb = fiber_jmp_guard_.arm(fiber_ctx_ea, ctx)) {
+			if (setjmp(*fiber_jb) != 0) {
+				FiberRestoreContext(ctx, base);
+			}
 		}
 	}
 	// lwz r31,80(r1)

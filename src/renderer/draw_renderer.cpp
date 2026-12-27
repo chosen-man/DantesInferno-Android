@@ -1,4 +1,5 @@
 #include "draw_renderer.h"
+#include "../menu_transition.h"
 
 #include "guest_gpu_state.h"
 #include "guest_memory.h"
@@ -459,6 +460,8 @@ struct DrawRenderer::Impl {
 
   uint32_t draws = 0, skipped_other = 0, pipeline_failures = 0, draw_failures = 0;
   uint32_t skipped_targets = 0, skipped_viewport = 0, skipped_scissor = 0, skipped_pipeline = 0;
+  bool frame_video_drawn = false;
+  dantes::menu::Backdrop menu_backdrop;
   uint64_t uploaded_bytes = 0;
   uint64_t upload_calls = 0;
   uint64_t dynamic_vtx_calls = 0;
@@ -1705,6 +1708,7 @@ bool DrawRenderer::DrawUnchecked(const rg::RegisterFile& regs, const TranslatedS
   // Video frames (VP6 decoded to Y/U/V k_8 planes, drawn full screen): 16:9
   // content that must not be widened by an anamorphic (ultrawide) scale.
   uint32_t video_planes = 0;
+  const uint32_t* movie_fetch[3];
   bool video_luma = false;
   MaterialKey mat_key{};
   uint64_t mat_h = 0xCBF29CE484222325ull;
@@ -1768,6 +1772,9 @@ bool DrawRenderer::DrawUnchecked(const rg::RegisterFile& regs, const TranslatedS
           fetch[5]);
     }
     if (fetch_constant.format == xenos::TextureFormat::k_8 && !t.is_signed) {
+      if (video_planes < 3) movie_fetch[video_planes] =
+          (view && !unused_binding && source == 'U' && t.dimension != '3' && t.dimension != 'c')
+              ? fetch : nullptr;
       ++video_planes;
       video_luma |= fetch_constant.size_2d.width + 1 >= 640;
     }
@@ -1784,6 +1791,23 @@ bool DrawRenderer::DrawUnchecked(const rg::RegisterFile& regs, const TranslatedS
     ++n_views;
     push_obj(final_view);
   }
+#if defined(__ANDROID__)
+  if (video_planes == 3 && video_luma && movie_fetch[0] && movie_fetch[1] && movie_fetch[2]) {
+    const auto id = dantes::menu::session.load(std::memory_order_relaxed);
+    if (id && !m.menu_backdrop.closed) {
+      dantes::menu::Video video{};
+      video.shader = shaders.pixel_hash;
+      for (unsigned i = 0; i < 3; ++i) {
+        video.addresses[i] = movie_fetch[i][1] & 0xfffff000u;
+        video.sizes[i] = movie_fetch[i][2];
+        video.content[i] = m.textures->CachedPlaneHash(movie_fetch[i], m.frame);
+      }
+      if (m.menu_backdrop.observe(video, id, dantes::menu::decoder.load(std::memory_order_relaxed))) {
+        return true;  // Only the exact stale menu image. Keep other draws and the HUD.
+      }
+    }
+  }
+#endif
   for (const SamplerSlotDesc& s : pipeline->samplers) {
     const uint32_t* fetch = fetch_base + (s.fetch_constant & 31) * 6;
     dl::ISampler* sampler = m.textures->GetSampler(fetch, s.mag, s.min, s.mip, s.aniso);
@@ -1933,6 +1957,9 @@ bool DrawRenderer::DrawUnchecked(const rg::RegisterFile& regs, const TranslatedS
       vp.Height *= squeeze;
     }
   }
+  if (video_planes >= 3 && video_luma) {
+    m.frame_video_drawn = true;
+  }
   const uint32_t host_width = host_x(targets.width), host_height = host_y(targets.height);
   dl::Rect rect{int32_t(host_x(scissor.offset[0])), int32_t(host_y(scissor.offset[1])),
                 int32_t(std::min(host_x(scissor.offset[0] + scissor.extent[0]), host_width)),
@@ -2027,6 +2054,25 @@ void DrawRenderer::LogStats() {
       impl_->draws, impl_->pipelines.size(), impl_->pipeline_failures, impl_->skipped_other,
       impl_->skipped_targets, impl_->skipped_viewport, impl_->skipped_scissor,
       impl_->skipped_pipeline, impl_->uploaded_bytes / 1024);
+}
+
+bool DrawRenderer::ConsumeVideoFrameDrawn(uint32_t draws, uint32_t resolves) noexcept {
+#if defined(__ANDROID__)
+  namespace menu = dantes::menu;
+  const auto event = impl_->menu_backdrop.finish(
+      menu::session.load(), menu::decoder.load(), menu::loadSession.load(), draws, resolves);
+  if (event != menu::Backdrop::Event::None) {
+    const char* state = event == menu::Backdrop::Event::Armed ? "watch" :
+                        event == menu::Backdrop::Event::Filtered ? "stale-video" :
+                        event == menu::Backdrop::Event::Restored ? "restored" : "no-match";
+    __android_log_print(ANDROID_LOG_INFO, "DantesNative",
+        "MenuBackdrop %s draws=%u resolves=%u buffers=%u", state, draws, resolves,
+        impl_->menu_backdrop.next);
+  }
+#endif
+  const bool had = impl_->frame_video_drawn;
+  impl_->frame_video_drawn = false;
+  return had;
 }
 
 std::string DrawRenderer::DebugSummary() const {

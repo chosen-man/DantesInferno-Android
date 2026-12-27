@@ -38,6 +38,7 @@ public class SettingsActivity extends AppCompatActivity {
 
     // Virtual Controls
     private SwitchCompat switchVirtualController;
+    private SwitchCompat switchAutoHideHud;
     private Spinner spinnerControllerOpacity;
     private SwitchCompat switchTouchCameraSwipe;
     private SeekBar seekbarCameraSensitivity;
@@ -189,6 +190,7 @@ public class SettingsActivity extends AppCompatActivity {
         btnResetSystemDriver = findViewById(R.id.btn_reset_system_driver);
 
         switchVirtualController = findViewById(R.id.switch_virtual_controller);
+        switchAutoHideHud = findViewById(R.id.switch_auto_hide_hud);
         spinnerControllerOpacity = findViewById(R.id.spinner_controller_opacity);
         switchTouchCameraSwipe = findViewById(R.id.switch_touch_camera_swipe);
         seekbarCameraSensitivity = findViewById(R.id.seekbar_camera_sensitivity);
@@ -414,6 +416,13 @@ public class SettingsActivity extends AppCompatActivity {
             switchVirtualController.setChecked(showVc);
             switchVirtualController.setOnCheckedChangeListener((bv, isChecked) -> {
                 GameConfigManager.setShowVirtualController(this, isChecked);
+            });
+        }
+
+        if (switchAutoHideHud != null) {
+            switchAutoHideHud.setChecked(GameConfigManager.isAutoHideHudEnabled(this));
+            switchAutoHideHud.setOnCheckedChangeListener((bv, isChecked) -> {
+                GameConfigManager.setAutoHideHudEnabled(this, isChecked);
             });
         }
 

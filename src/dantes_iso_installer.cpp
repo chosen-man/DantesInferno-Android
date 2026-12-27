@@ -383,6 +383,10 @@ bool IsGameDataInstalled(const std::filesystem::path& game_root) {
   return !FindDefaultXex(game_root).empty();
 }
 
+static std::filesystem::path BootErrorPath() {
+  return BootDiagPath().parent_path() / "boot_error.txt";
+}
+
 void ResetBootDiagnostics() {
   std::lock_guard<std::mutex> lk(g_boot_diag_mutex);
   g_last_boot_error.clear();
@@ -390,6 +394,7 @@ void ResetBootDiagnostics() {
   auto path = BootDiagPath();
   std::error_code ec;
   std::filesystem::create_directories(path.parent_path(), ec);
+  std::filesystem::remove(BootErrorPath(), ec);
   std::ofstream out(path, std::ios::out | std::ios::trunc);
   if (out) {
     out << "=== Dante's Inferno Android Boot Log ===\n";
@@ -414,13 +419,27 @@ void WriteBootDiagnosticLine(const std::string& line) {
 }
 
 void SetLastBootError(const std::string& error) {
+  bool persisted = false;
   {
     std::lock_guard<std::mutex> lk(g_boot_diag_mutex);
     if (g_last_boot_error.empty() && !error.empty()) {
       g_last_boot_error = error;
+      persisted = true;
     }
   }
   if (!error.empty()) {
+#if defined(__ANDROID__)
+    if (persisted) {
+      auto err_path = BootErrorPath();
+      std::error_code ec;
+      std::filesystem::create_directories(err_path.parent_path(), ec);
+      std::ofstream out(err_path, std::ios::out | std::ios::trunc);
+      if (out) {
+        out << error;
+        out.flush();
+      }
+    }
+#endif
     WriteBootDiagnosticLine("ERROR: " + error);
   }
 }

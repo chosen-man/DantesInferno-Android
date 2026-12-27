@@ -90,6 +90,7 @@ public class TitleActivity extends AppCompatActivity {
         getWindow().setAttributes(menuParams);
 
         setContentView(R.layout.activity_title);
+        GameExitReport.recover(this);
 
         hideSystemUi();
         checkStoragePermissions();
@@ -122,20 +123,40 @@ public class TitleActivity extends AppCompatActivity {
         hideSystemUi();
 
         GameConfigManager.ensureDriverPreferencesMigrated(this);
-        if (GameConfigManager.checkAndRecoverTurnipCrash(this)) {
-            new AlertDialog.Builder(this)
-                .setTitle(R.string.boot_recovery_title)
-                .setMessage(R.string.boot_recovery_message)
-                .setPositiveButton(R.string.ok_btn, null)
-                .show();
-        }
         SharedPreferences errPrefs = getSharedPreferences(GameConfigManager.PREF_NAME, MODE_PRIVATE);
         String lastBootErr = errPrefs.getString(GameConfigManager.PREF_LAST_BOOT_ERROR, null);
         if (lastBootErr != null && !lastBootErr.isEmpty()) {
             errPrefs.edit().remove(GameConfigManager.PREF_LAST_BOOT_ERROR).apply();
+        }
+        File storageDir = GameConfigManager.getStorageDir(this);
+        if (storageDir != null) {
+            File diskBootErr = new File(new File(storageDir, "logs"), "boot_error.txt");
+            if (diskBootErr.isFile()) {
+                try (java.io.FileInputStream fis = new java.io.FileInputStream(diskBootErr)) {
+                    byte[] raw = new byte[(int) Math.min(diskBootErr.length(), 4096L)];
+                    int n = fis.read(raw);
+                    if (n > 0 && (lastBootErr == null || lastBootErr.isEmpty())) {
+                        lastBootErr = new String(raw, 0, n, java.nio.charset.StandardCharsets.UTF_8).trim();
+                    }
+                } catch (Throwable ignored) {}
+                //noinspection ResultOfMethodCallIgnored
+                diskBootErr.delete();
+            }
+        }
+        boolean hasExplicitBootError = (lastBootErr != null && !lastBootErr.isEmpty());
+        if (hasExplicitBootError) {
+            // Clear any in-flight Turnip crash flag without wrongly blaming Turnip when
+            // the engine already reported the exact XEX/boot failure reason.
+            GameConfigManager.markTurnipLaunchInProgress(this, false);
             new AlertDialog.Builder(this)
                 .setTitle(R.string.boot_recovery_title)
                 .setMessage(lastBootErr)
+                .setPositiveButton(R.string.ok_btn, null)
+                .show();
+        } else if (GameConfigManager.checkAndRecoverTurnipCrash(this)) {
+            new AlertDialog.Builder(this)
+                .setTitle(R.string.boot_recovery_title)
+                .setMessage(R.string.boot_recovery_message)
                 .setPositiveButton(R.string.ok_btn, null)
                 .show();
         }

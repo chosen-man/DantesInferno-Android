@@ -168,6 +168,13 @@
 
     </RelativeLayout>
 
+    <!-- Transparent tap-to-wake catch layer (ONLY visible while controls are auto-hidden) -->
+    <View
+        android:id="@+id/view_hud_wake_overlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
     <!-- Compact performance readout -->
     <LinearLayout
         android:id="@+id/hud_fps_container"

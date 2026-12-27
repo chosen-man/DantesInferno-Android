@@ -731,6 +731,24 @@
                         android:textColor="#A89884"
                         android:textSize="11sp" />
 
+                    <androidx.appcompat.widget.SwitchCompat
+                        android:id="@+id/switch_auto_hide_hud"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/label_auto_hide_hud"
+                        android:textColor="#F4E7D1"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:layout_marginBottom="8dp"
+                        android:text="@string/desc_auto_hide_hud"
+                        android:textColor="#A89884"
+                        android:textSize="11sp" />
+
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"

@@ -120,31 +120,112 @@ inline void OnGuestVdSwap() {
 }
 
 // =============================================================================
-// Guest setjmp / longjmp support for TU2 (sub_82879110 / sub_82878CD0)
-// Wired by apply_generated_patches.py.
+// Nested, Key-Matched Guest setjmp / longjmp Stack for TU2 (sub_82879110 / sub_82878CD0)
+// Matches Base 1.0's verified FiberJmpGuard so nested save/load fibers never
+// overwrite an outer jmp_buf or longjmp back into a returned stack frame.
 // =============================================================================
-inline thread_local jmp_buf g_fiber_jmp_buf;
-inline thread_local uint32_t g_setjmp_ctx_addr = 0;
-inline thread_local uint32_t g_longjmp_return_value = 0;
+struct FiberJmpEntry {
+  uint32_t ctx_addr = 0;
+  jmp_buf env{};
+  uint32_t saved_r1 = 0;
+  uint32_t saved_r31 = 0;
+};
 
-inline int FiberSetjmp(uint32_t ctx_addr) {
-  g_setjmp_ctx_addr = ctx_addr;
-  int ret = setjmp(g_fiber_jmp_buf);
-  if (ret != 0) {
-    REXLOG_INFO("FIBER(TU2): setjmp returning from longjmp (ret={})", ret);
+inline constexpr size_t kMaxFiberJmpDepth = 32;
+inline thread_local FiberJmpEntry g_fiber_jmp_stack[kMaxFiberJmpDepth];
+inline thread_local size_t g_fiber_jmp_depth = 0;
+inline thread_local uint32_t g_longjmp_target_ctx = 0;
+inline thread_local uint64_t g_longjmp_return_value = 0;
+
+inline jmp_buf* FiberPushJmpBuf(uint32_t ctx_addr, const PPCContext& ctx) noexcept {
+  if (g_fiber_jmp_depth >= kMaxFiberJmpDepth) {
+    REXLOG_ERROR("FIBER(TU2): jmp_buf stack overflow (depth={}), overwriting top slot for ctx=0x{:08X}",
+                 g_fiber_jmp_depth, ctx_addr);
+    FiberJmpEntry& top = g_fiber_jmp_stack[kMaxFiberJmpDepth - 1];
+    top.ctx_addr = ctx_addr;
+    top.saved_r1 = ctx.r1.u32;
+    top.saved_r31 = ctx.r31.u32;
+    return &top.env;
   }
-  return ret;
+  FiberJmpEntry& entry = g_fiber_jmp_stack[g_fiber_jmp_depth++];
+  entry.ctx_addr = ctx_addr;
+  entry.saved_r1 = ctx.r1.u32;
+  entry.saved_r31 = ctx.r31.u32;
+  return &entry.env;
 }
 
-inline void FiberLongjmp(uint32_t return_value) {
+inline void FiberPopJmpBuf(uint32_t ctx_addr) noexcept {
+  for (size_t i = g_fiber_jmp_depth; i > 0; --i) {
+    if (g_fiber_jmp_stack[i - 1].ctx_addr == ctx_addr) {
+      g_fiber_jmp_depth = i - 1;
+      return;
+    }
+  }
+}
+
+struct FiberJmpGuard {
+  volatile size_t saved_depth = 0;
+  volatile bool armed = false;
+
+  FiberJmpGuard() noexcept = default;
+
+  jmp_buf* arm(uint32_t ctx_addr, const PPCContext& ctx) noexcept {
+    if (armed) {
+      const size_t idx = saved_depth;
+      if (idx < kMaxFiberJmpDepth) {
+        g_fiber_jmp_depth = idx + 1;
+        FiberJmpEntry& entry = g_fiber_jmp_stack[idx];
+        entry.ctx_addr = ctx_addr;
+        entry.saved_r1 = ctx.r1.u32;
+        entry.saved_r31 = ctx.r31.u32;
+        return &entry.env;
+      }
+    }
+    saved_depth = g_fiber_jmp_depth;
+    armed = true;
+    return FiberPushJmpBuf(ctx_addr, ctx);
+  }
+
+  ~FiberJmpGuard() noexcept {
+    if (armed) {
+      const size_t target = saved_depth;
+      if (g_fiber_jmp_depth > target) {
+        g_fiber_jmp_depth = target;
+      }
+    }
+  }
+};
+
+[[noreturn]] inline void FiberLongjmp(uint32_t ctx_addr, uint64_t return_value) {
+  if (g_fiber_jmp_depth == 0) {
+    REXLOG_ERROR("FIBER(TU2): longjmp(ctx=0x{:08X}, ret={}) with empty jmp_buf stack!",
+                 ctx_addr, static_cast<int64_t>(return_value));
+    std::abort();
+  }
+  size_t match_idx = g_fiber_jmp_depth - 1;
+  bool matched = false;
+  for (size_t i = g_fiber_jmp_depth; i > 0; --i) {
+    if (g_fiber_jmp_stack[i - 1].ctx_addr == ctx_addr) {
+      match_idx = i - 1;
+      matched = true;
+      break;
+    }
+  }
+  if (!matched) {
+    REXLOG_WARN("FIBER(TU2): longjmp ctx=0x{:08X} not found in stack (depth={}), falling back to top ctx=0x{:08X}",
+                ctx_addr, g_fiber_jmp_depth, g_fiber_jmp_stack[match_idx].ctx_addr);
+  }
+  g_fiber_jmp_depth = match_idx + 1;
+  g_longjmp_target_ctx = g_fiber_jmp_stack[match_idx].ctx_addr;
   g_longjmp_return_value = return_value;
-  REXLOG_INFO("FIBER(TU2): longjmp called with return_value={}", return_value);
-  longjmp(g_fiber_jmp_buf, 1);
+  REXLOG_INFO("FIBER(TU2): longjmp ctx=0x{:08X} -> slot={} (depth={}), ret={}",
+              ctx_addr, match_idx, g_fiber_jmp_depth, static_cast<int64_t>(return_value));
+  longjmp(g_fiber_jmp_stack[match_idx].env, 1);
 }
 
 inline void FiberRestoreContext(PPCContext& ctx, uint8_t* base) noexcept {
-  if (g_setjmp_ctx_addr == 0) return;
-  const uint32_t addr = g_setjmp_ctx_addr;
+  const uint32_t addr = g_longjmp_target_ctx;
+  if (addr == 0) return;
   const uint8_t* ptr = guest::Ptr(base, addr);
   auto load64 = [ptr](uint32_t off) noexcept -> uint64_t {
     uint64_t raw = 0;
@@ -209,7 +290,7 @@ inline void FiberRestoreContext(PPCContext& ctx, uint8_t* base) noexcept {
   ctx.cr4.lt = (cr & 0x00008000u) != 0; ctx.cr4.gt = (cr & 0x00004000u) != 0;
   ctx.cr4.eq = (cr & 0x00002000u) != 0; ctx.cr4.so = (cr & 0x00001000u) != 0;
   ctx.cr5.lt = (cr & 0x00000800u) != 0; ctx.cr5.gt = (cr & 0x00000400u) != 0;
-  ctx.cr5.eq = (cr & 0x00002000u) != 0; ctx.cr5.so = (cr & 0x00000100u) != 0;
+  ctx.cr5.eq = (cr & 0x00000200u) != 0; ctx.cr5.so = (cr & 0x00000100u) != 0;
   ctx.cr6.lt = (cr & 0x00000080u) != 0; ctx.cr6.gt = (cr & 0x00000040u) != 0;
   ctx.cr6.eq = (cr & 0x00000020u) != 0; ctx.cr6.so = (cr & 0x00000010u) != 0;
   ctx.cr7.lt = (cr & 0x00000008u) != 0; ctx.cr7.gt = (cr & 0x00000004u) != 0;
@@ -224,8 +305,8 @@ inline void FiberRestoreContext(PPCContext& ctx, uint8_t* base) noexcept {
     }
   }
   ctx.r3.u64 = g_longjmp_return_value;
-  REXLOG_INFO("FIBER(TU2): restored ctx from jmp_buf @{:08X} r1=0x{:08X} r3={}",
-              addr, ctx.r1.u32, ctx.r3.s32);
+  REXLOG_INFO("FIBER(TU2): restored ctx=0x{:08X} r1=0x{:08X} r31=0x{:08X} lr=0x{:08X} r3={}",
+              addr, ctx.r1.u32, ctx.r31.u32, static_cast<uint32_t>(ctx.lr), ctx.r3.s32);
 }
 
 // =============================================================================

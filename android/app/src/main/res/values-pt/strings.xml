@@ -247,6 +247,8 @@
     <string name="desc_aspect_ratio">Tela Cheia usa patches Hor+ sem esticar; 16:9 mantém o formato original.</string>
     <string name="label_touch_camera_swipe">Deslizar para Mover Câmera</string>
     <string name="desc_touch_camera_swipe">Permite girar a câmera deslizando na área direita da tela.</string>
+    <string name="label_auto_hide_hud">Ocultar Controles Automaticamente (Vídeos e Inatividade)</string>
+    <string name="desc_auto_hide_hud">Oculta os controles na tela durante vídeos, cutscenes ou inatividade. Toque em qualquer lugar da tela para exibi-los novamente.</string>
     <string name="label_camera_sensitivity">Sensibilidade da Câmera Tátil: %1$d%%</string>
     <string name="btn_reset_hud_layout">↺ Redefinir Posição do HUD</string>
     <string name="hud_layout_reset_toast">Layout do HUD redefinido.</string>

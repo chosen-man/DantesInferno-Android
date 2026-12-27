@@ -54,6 +54,7 @@ public class GameConfigManager {
 
     // Virtual Controller preferences
     public static final String PREF_SHOW_VIRTUAL_CONTROLLER = "show_virtual_controller";
+    public static final String PREF_AUTO_HIDE_HUD = "auto_hide_hud";
     public static final String PREF_CONTROLLER_OPACITY = "controller_opacity";
     public static final String PREF_SHOW_FPS = "show_fps_hud";
     public static final String PREF_FPS_OPACITY = "fps_hud_opacity";
@@ -442,7 +443,9 @@ public class GameConfigManager {
 
         if (android.os.Build.VERSION.SDK_INT >= 31) {
             String soc = android.os.Build.SOC_MODEL != null ? android.os.Build.SOC_MODEL.toUpperCase() : "";
-            if (soc.contains("8250") || soc.contains("8150") || soc.contains("8350") || soc.contains("7325") || soc.contains("7250")) {
+            // Use explicit SM* prefixes so MediaTek Dimensity 8350 does not falsely match Qualcomm SM8350.
+            if (soc.contains("SM8250") || soc.contains("SM8150") || soc.contains("SM8350")
+                    || soc.contains("SM7325") || soc.contains("SM7250")) {
                 return true;
             }
         }
@@ -601,6 +604,16 @@ public class GameConfigManager {
     public static void setShowVirtualController(Context context, boolean show) {
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
                .edit().putBoolean(PREF_SHOW_VIRTUAL_CONTROLLER, show).apply();
+    }
+
+    public static boolean isAutoHideHudEnabled(Context context) {
+        return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                      .getBoolean(PREF_AUTO_HIDE_HUD, true);
+    }
+
+    public static void setAutoHideHudEnabled(Context context, boolean enabled) {
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+               .edit().putBoolean(PREF_AUTO_HIDE_HUD, enabled).apply();
     }
 
     public static int getControllerOpacity(Context context) {

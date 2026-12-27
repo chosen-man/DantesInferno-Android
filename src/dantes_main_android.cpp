@@ -62,6 +62,7 @@ uint32_t SurfaceErrors() noexcept;
 uint64_t CompiledPipelines() noexcept;
 void SetXenosHostRenderingDisabled(bool disabled) noexcept;
 bool IsXenosHostRenderingDisabled() noexcept;
+int GetHudSceneMode() noexcept;
 }  // namespace dantes
 
 static bool SDLCALL AndroidSurfaceLifecycleEventWatch(void* /*userdata*/, SDL_Event* event) {
@@ -370,11 +371,19 @@ int RunWindowedApp(int argc, char** argv) {
   rex::thread::AndroidInitialize();
   rex::filesystem::AndroidInitialize();
   dantes::ResetBootDiagnostics();
+#if defined(DANTES_TU2_BUILD)
+  const char* engine_tag = "TU2";
+#else
+  const char* engine_tag = "BASE";
+#endif
   dantes::WriteBootDiagnosticLine(
-      std::string("Boot start: renderer=") +
-      (g_graphics_config.use_native_renderer ? "dante" : "xenos") +
+      std::string("Boot start: engine=") + engine_tag +
+      " renderer=" + (g_graphics_config.use_native_renderer ? "dante" : "xenos") +
       " output_edge=" + std::to_string(g_graphics_config.output_edge) +
       " perf=" + std::to_string(g_graphics_config.perf_profile));
+  if (const char* xex_probe = std::getenv("DANTES_XEX_PROBE"); xex_probe && *xex_probe) {
+    dantes::WriteBootDiagnosticLine(std::string("XEX probe: ") + xex_probe);
+  }
 
   // CRITICAL: Initialize AdrenoTools / Turnip driver BEFORE any Vulkan initialization!
   // ReXApp::SetupPresentation() creates the VkInstance and VkDevice during OnInitialize().
@@ -464,15 +473,18 @@ int RunWindowedApp(int argc, char** argv) {
     if (ext_base.filename() == "game") {
       ext_base = ext_base.parent_path();
     }
-    auto user_data = ext_base / "user_data";
+    auto user_data = dantes::ResolveWritableUserDataRoot(ext);
     std::error_code ec;
-    std::filesystem::create_directories(user_data, ec);
     const char* internal_dir = std::getenv("DANTES_INTERNAL_FILES_DIR");
     std::filesystem::path internal_base =
         (internal_dir && *internal_dir)
             ? std::filesystem::path(internal_dir)
             : std::filesystem::path("/data/user/0/com.dantesinferno.game/files");
+#if defined(DANTES_TU2_BUILD)
+    std::filesystem::path cache_data = internal_base / "shader_cache_tu2";
+#else
     std::filesystem::path cache_data = internal_base / "shader_cache";
+#endif
     if (!std::filesystem::create_directories(cache_data, ec) &&
         !std::filesystem::is_directory(cache_data, ec)) {
       cache_data = ext_base / "cache";
@@ -743,6 +755,7 @@ extern "C" __attribute__((visibility("default"))) SDLMAIN_DECLSPEC int SDLCALL S
 
 #if defined(__ANDROID__)
 #include <jni.h>
+#include "android_menu_hooks.inl"
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_dantesinferno_game_MainActivity_setGameRootEnv(JNIEnv* env, jobject /* thiz */, jstring path) {
@@ -933,6 +946,11 @@ Java_com_dantesinferno_game_MainActivity_nativeApplyLiveSettings(
   }
   MAIN_LOGI("JNI: nativeApplyLiveSettings effect=%s aniso=%d aspect=%.4f",
             g_graphics_config.present_effect.c_str(), anisotropic, ultrawide_aspect);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_dantesinferno_game_MainActivity_nativeGetHudSceneMode(JNIEnv*, jclass) {
+  return static_cast<jint>(dantes::GetHudSceneMode());
 }
 
 extern "C" JNIEXPORT jlong JNICALL

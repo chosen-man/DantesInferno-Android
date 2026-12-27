@@ -84,6 +84,7 @@ public final class XexInspector {
         int titleId;
         int encryptionType = -1;
         int compressionType = -1;
+        int firstBasicBlockDataSize = -1;
         byte[] rsaSignature;
         byte[] deltaDigestSource;
         boolean tu2MarkerMatched;
@@ -241,20 +242,23 @@ public final class XexInspector {
             } catch (Throwable ignored) {}
         }
 
-        if (base.imageSize == TU2_IMAGE_SIZE || base.tu2MarkerMatched || base.imageSize > BASE_IMAGE_SIZE) {
+        if (base.imageSize == TU2_IMAGE_SIZE || base.tu2MarkerMatched) {
             String summary = String.format("TU2 standalone XEX (image=0x%08X, enc=%d, comp=%d, marker=%b)",
                     base.imageSize, base.encryptionType, base.compressionType, base.tu2MarkerMatched);
             return new Result(EngineMode.TU2_STANDALONE, base.imageSize, base.titleId,
                     patch != null, patchMatches, base.tu2MarkerMatched, summary);
         }
 
-        // Retail encrypted Base 1.0 (both NTSC-U and PAL SKUs share the 0xBA0000 image layout
-        // and retail AES key, so TU2 default.xexp applies cleanly even across regional RSA sigs).
-        // Unencrypted/modified Base 1.0 XEXs require an exact signature match before patching.
-        boolean canApplyPatch = hasValidPatchHeader && (patchMatches || base.encryptionType == 1);
+        // Retail encrypted Base 1.0 (imageSize == 0xBA0000, enc == 1: both NTSC-U and PAL SKUs
+        // share the same decrypted layout and retail AES key, verified via rexglue codegen) can
+        // apply TU2 default.xexp cleanly; unencrypted/modified Base 1.0 XEXs require an exact
+        // SHA-1 RSA signature match before patching (otherwise default.xexp is moved aside to
+        // .disabled so Base 1.0 boots cleanly, and OnPreLaunchModule fails closed if mismatched).
+        boolean canApplyPatch = hasValidPatchHeader &&
+                (patchMatches || (base.encryptionType == 1 && base.imageSize == BASE_IMAGE_SIZE));
         if (canApplyPatch) {
             String summary = String.format(
-                    "Base 1.0 XEX + TU2 default.xexp (image=0x%08X, enc=%d, sigExact=%b -> TU2)",
+                    "Base 1.0 XEX + matching TU2 default.xexp (image=0x%08X, enc=%d, sigExact=%b -> TU2)",
                     base.imageSize, base.encryptionType, patchMatches);
             return new Result(EngineMode.BASE_WITH_TU2_PATCH, base.imageSize, base.titleId,
                     true, true, false, summary);
@@ -321,6 +325,7 @@ public final class XexInspector {
             } else if (key == 0x000003FF && val >= 24 && val + 12 <= headerSize) {
                 p.encryptionType = hdr.getShort(val + 4) & 0xFFFF;
                 p.compressionType = hdr.getShort(val + 6) & 0xFFFF;
+                p.firstBasicBlockDataSize = hdr.getInt(val + 8);
             } else if (key == 0x000005FF && val >= 24 && val + 32 <= headerSize) {
                 p.deltaDigestSource = new byte[20];
                 hdr.position(val + 12);
@@ -328,8 +333,10 @@ public final class XexInspector {
             }
         }
         // Standalone unencrypted basic XEX2 check (matches srRodry/Dante-s- BootPair.standalone):
-        // verifies MZ PE header + TU2 instruction 0x3C8082CE at virtual 0x82879110.
+        // verifies first basic block covers 0x879113, MZ PE header, and TU2 instruction
+        // 0x3C8082CE at virtual 0x82879110.
         if (p.encryptionType == 0 && p.compressionType == 1
+                && p.firstBasicBlockDataSize > TU2_MARKER_FILE_OFFSET + 3
                 && (long) headerSize + TU2_MARKER_FILE_OFFSET + 4L <= fileLength) {
             ByteBuffer mz = readExact(ch, baseOffset + headerSize, 2);
             if ((mz.get(0) & 0xFF) == 'M' && (mz.get(1) & 0xFF) == 'Z') {

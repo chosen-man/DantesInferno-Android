@@ -868,6 +868,22 @@ void TextureCache::ForgetTexture(dl::ITexture* texture) { impl_->ForgetTexture(t
 void TextureCache::NotifyResolve() { ++impl_->resolve_epoch; }
 uint64_t TextureCache::Generation() const { return impl_->generation; }
 
+static uint64_t PlaneKey2D(const uint32_t* fetch_dwords, const xenos::xe_gpu_texture_fetch_t& fetch) {
+  uint32_t identity[5] = {fetch_dwords[0] & 0xFFC00000u, fetch_dwords[1], fetch_dwords[2],
+                          fetch_dwords[5],
+                          (uint32_t(fetch.mip_min_level) << 4) | uint32_t(fetch.mip_max_level)};
+  return XXH3_64bits(identity, sizeof(identity));
+}
+
+// Reuse the upload cache's hash without reading or copying any additional guest data.
+uint64_t TextureCache::CachedPlaneHash(const uint32_t f[6], uint64_t frame) const {
+  xenos::xe_gpu_texture_fetch_t fetch;
+  std::memcpy(&fetch, f, sizeof(fetch));
+  const auto it = impl_->textures.find(PlaneKey2D(f, fetch));
+  if (it == impl_->textures.end() || it->second.checked_frame != frame) return 0;
+  return it->second.content_hash;
+}
+
 dl::ITextureView* TextureCache::Impl::View2D(const uint32_t fetch_dwords[6], const uint8_t* base,
                                              uint64_t frame, char* source, bool is_signed) {
   Impl& m = *this;
@@ -933,10 +949,7 @@ dl::ITextureView* TextureCache::Impl::View2D(const uint32_t fetch_dwords[6], con
 
   // The texture is identified by its address, format, size and mip setup.
   // (dword 0: pitch and tiling; 1: base and format; 2: size; 5: mip address).
-  uint32_t identity[5] = {fetch_dwords[0] & 0xFFC00000u, fetch_dwords[1], fetch_dwords[2],
-                          fetch_dwords[5],
-                          (uint32_t(fetch.mip_min_level) << 4) | uint32_t(fetch.mip_max_level)};
-  uint64_t key = XXH3_64bits(identity, sizeof(identity));
+  uint64_t key = PlaneKey2D(fetch_dwords, fetch);
   m.BeginUse(frame);
   GuestTextureEntry& entry = m.textures[key];
   src_kind = 'U';

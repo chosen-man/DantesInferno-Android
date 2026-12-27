@@ -32830,13 +32830,6 @@ DEFINE_REX_FUNC(sub_82879110) {
 	ctx.r0.s64 = 0;
 	// stw r0,312(r3)
 	REX_STORE_U32(ctx.r3.u32 + 312, ctx.r0.u32);
-	{
-		int fiber_ret = FiberSetjmp(ctx.r3.u32);
-		if (fiber_ret != 0) {
-			FiberRestoreContext(ctx, base);
-			return;
-		}
-	}
 	// li r3,0
 	ctx.r3.s64 = 0;
 	// blr 

@@ -30974,7 +30974,7 @@ loc_82878CFC:
 	ctx.cr7.so = (ctx.r4.u32 & 0x1) != 0;
 	// mr r3,r6
 	ctx.r3.u64 = ctx.r6.u64;
-	FiberLongjmp(ctx.r6.u32);
+	FiberLongjmp(ctx.r7.u32, ctx.r6.u64);
 	return;
 loc_82878FBC:
 	// lwz r3,4(r7)

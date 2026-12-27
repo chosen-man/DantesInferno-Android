@@ -81,6 +81,10 @@ public class MainActivity extends SDLActivity {
             Log.w(TAG, "Requested engine library " + soFile.getName() + " missing; falling back to " + XexInspector.LIB_BASE);
             chosen = XexInspector.LIB_BASE;
         }
+        try {
+            android.system.Os.setenv("DANTES_XEX_PROBE",
+                    "lib=" + chosen + " mode=" + res.mode + " (" + res.summary + ")", true);
+        } catch (Throwable ignored) {}
         mSelectedEngineLib = chosen;
         sLoadedEngineLib = chosen;
         return mSelectedEngineLib;
@@ -230,6 +234,9 @@ public class MainActivity extends SDLActivity {
     public static native String nativeGetLastBootError();
     public static native long nativeGetGuestFrameCount();
     public static native long nativeGetFastFrames();
+    public static native int nativeGetHudSceneMode();
+    static native long nativeMenuSnapshot();
+    static native boolean nativeMenuRequest(long stamp, int row);
     public static native float nativeGetEngineFps();
     public static native float nativeGetEngineFrametime();
 
@@ -512,6 +519,7 @@ public class MainActivity extends SDLActivity {
         nativeSetGraphicsConfig(resScale, vsync, presentEffect, asyncShaders, pipelineThreads, presentMode, anisotropic);
 
         int perfProfile = GameConfigManager.getPerfProfileIdx(this);
+        GameExitReport.mark(this, useNativeRenderer, mSessionEdge, perfProfile);
         int userLanguage = GameConfigManager.resolveXboxLanguageId(this);
         double ultrawideAspect = 0.0;
         if (GameConfigManager.getAspectRatioIdx(this) == 0) {
@@ -871,6 +879,7 @@ public class MainActivity extends SDLActivity {
                     public void onPauseStateChanged(boolean paused) {
                         if (mVirtualController != null) {
                             mVirtualController.setFpsPollingActive(!paused);
+                            mVirtualController.setActivityActive(!paused);
                         }
                         setNativePausedAsync(paused);
                     }
@@ -963,6 +972,7 @@ public class MainActivity extends SDLActivity {
         if (mVirtualController != null) {
             mVirtualController.refreshPreferences();
             mVirtualController.setFpsPollingActive(!paused);
+            mVirtualController.setActivityActive(!paused);
         }
         setNativePausedAsync(paused);
     }
@@ -982,6 +992,7 @@ public class MainActivity extends SDLActivity {
         if (mVirtualController != null) {
             mVirtualController.releaseAllInputs();
             mVirtualController.setFpsPollingActive(false);
+            mVirtualController.setActivityActive(false);
         }
         setNativePausedAsync(true);
         super.onPause();

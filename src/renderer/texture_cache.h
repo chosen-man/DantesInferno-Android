@@ -70,6 +70,7 @@ class TextureCache {
   void NotifyResolve();
   // Monotonic counter bumped whenever any cached texture/view is destroyed or evicted.
   uint64_t Generation() const;
+  uint64_t CachedPlaneHash(const uint32_t fetch[6], uint64_t frame) const;
 
   struct Counts {
     size_t textures = 0, views = 0, samplers = 0;

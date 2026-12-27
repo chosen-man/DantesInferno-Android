@@ -70,8 +70,10 @@ public class VirtualControllerLayout extends RelativeLayout {
 
     private HostCallback hostCallback;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final FrontMenuTouch frontMenu = new FrontMenuTouch(this, handler);
 
     private View controlsContainer;
+    private View hudWakeOverlay;
     private View cameraSwipeView;
     private VirtualJoystickView stickLeft;
     private VirtualJoystickView stickRight;
@@ -147,6 +149,57 @@ public class VirtualControllerLayout extends RelativeLayout {
 
     // HUD Visibility & Editor State
     private boolean mControlsVisible = true;
+    private boolean mAutoHideEnabled = true;
+    private boolean mAutoHidden = false;
+    private boolean mActivityActive = true;
+    private boolean mAnyTouchActive = false;
+    private long mLastTouchActivityMs = 0L;
+    private int mLastHudSceneMode = 0;
+    private boolean mAutoHidePollingActive = false;
+    private static final long AUTO_HIDE_VIDEO_DELAY_MS = 1500L;
+    private static final long AUTO_HIDE_IDLE_DELAY_MS = 6000L;
+    private static final long AUTO_HIDE_POLL_MS = 500L;
+    private final Runnable mAutoHidePollRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!mAutoHidePollingActive || !isAttachedToWindow()) {
+                return;
+            }
+            if (!mAutoHideEnabled || !mControlsVisible || mEditMode || mPauseOverlayOpen || !mActivityActive) {
+                if (mAutoHidden) {
+                    setAutoHidden(false);
+                }
+                mAutoHidePollingActive = false;
+                return;
+            }
+
+            int sceneMode = 0;
+            try {
+                sceneMode = MainActivity.nativeGetHudSceneMode();
+            } catch (Throwable ignored) {}
+
+            final long now = android.os.SystemClock.uptimeMillis();
+            final long idleMs = now - mLastTouchActivityMs;
+
+            // Automatically bring controls back as soon as 3D gameplay starts after a video/intro.
+            if (sceneMode == 2 && mLastHudSceneMode != 2) {
+                mLastTouchActivityMs = now;
+                if (mAutoHidden) {
+                    setAutoHidden(false);
+                }
+            }
+            mLastHudSceneMode = sceneMode;
+
+            if (!mAnyTouchActive && !mAutoHidden) {
+                final long thresholdMs = (sceneMode == 1) ? AUTO_HIDE_VIDEO_DELAY_MS : AUTO_HIDE_IDLE_DELAY_MS;
+                if (idleMs >= thresholdMs) {
+                    setAutoHidden(true);
+                }
+            }
+
+            handler.postDelayed(this, AUTO_HIDE_POLL_MS);
+        }
+    };
     private boolean mEditMode = false;
     // Touch layout has different anchors. Leave the previous controller offsets untouched.
     private static final String TOUCH_PREFIX = GameConfigManager.HUD_PREF_PREFIX + "touch_";
@@ -206,10 +259,24 @@ public class VirtualControllerLayout extends RelativeLayout {
         setPauseOverlayVisible(!mPauseOverlayOpen);
     }
 
+    public void setActivityActive(boolean active) {
+        mActivityActive = active;
+        if (!active) frontMenu.cancel();
+        if (active) {
+            mLastTouchActivityMs = android.os.SystemClock.uptimeMillis();
+        }
+        updateAutoHideMonitor();
+    }
+
     public void refreshPreferences() {
         Context ctx = getContext();
         mCameraSwipeEnabled = GameConfigManager.isTouchCameraSwipeEnabled(ctx);
         mCameraSensitivity = GameConfigManager.getCameraSensitivity(ctx) / 100f;
+        mAutoHideEnabled = GameConfigManager.isAutoHideHudEnabled(ctx);
+        if (!mAutoHideEnabled && mAutoHidden) {
+            mAutoHidden = false;
+        }
+        mLastTouchActivityMs = android.os.SystemClock.uptimeMillis();
         if (!mEditMode) stagedOpacity = GameConfigManager.getControllerOpacity(ctx);
         applyOpacity();
         mControlsVisible = mEditMode || GameConfigManager.isShowVirtualController(ctx);
@@ -217,6 +284,7 @@ public class VirtualControllerLayout extends RelativeLayout {
         if (!mEditMode) loadAllHudTransforms();
         syncPauseOverlayControls();
         setupFpsCounter();
+        updateAutoHideMonitor();
     }
 
     private void init() {
@@ -290,6 +358,7 @@ public class VirtualControllerLayout extends RelativeLayout {
 
     private void bindViews() {
         controlsContainer = findViewById(R.id.layout_controls_container);
+        hudWakeOverlay = findViewById(R.id.view_hud_wake_overlay);
         cameraSwipeView = findViewById(R.id.view_camera_swipe);
 
         stickLeft = findViewById(R.id.stick_left);
@@ -562,18 +631,73 @@ public class VirtualControllerLayout extends RelativeLayout {
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
+        mLastTouchActivityMs = android.os.SystemClock.uptimeMillis();
         if (mFpsPollRunnable != null && GameConfigManager.isShowFpsEnabled(getContext()) && !mPauseOverlayOpen) {
             setFpsPollingActive(true);
         }
+        updateAutoHideMonitor();
     }
 
     @Override
     protected void onDetachedFromWindow() {
         releaseAllInputs();
+        stopAutoHideMonitor();
         super.onDetachedFromWindow();
         mFpsPollingActive = false;
         if (mFpsPollRunnable != null) {
             handler.removeCallbacks(mFpsPollRunnable);
+        }
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (ev != null && frontMenu.handle(ev, mActivityActive && joystickRegistered
+                && !mEditMode && !mPauseOverlayOpen && hasWindowFocus())) return true;
+        final boolean wasAutoHidden = mAutoHidden;
+        final boolean handled = super.dispatchTouchEvent(ev);
+        if (ev != null) {
+            final int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                mLastTouchActivityMs = android.os.SystemClock.uptimeMillis();
+                mAnyTouchActive = handled && !wasAutoHidden;
+            } else if (action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_MOVE) {
+                if (handled && !wasAutoHidden) {
+                    mLastTouchActivityMs = android.os.SystemClock.uptimeMillis();
+                    mAnyTouchActive = true;
+                }
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                mLastTouchActivityMs = android.os.SystemClock.uptimeMillis();
+                mAnyTouchActive = false;
+            }
+        }
+        return handled;
+    }
+
+    private void setAutoHidden(boolean hidden) {
+        if (mAutoHidden == hidden) return;
+        mAutoHidden = hidden;
+        applyControlsVisibility();
+    }
+
+    private void stopAutoHideMonitor() {
+        mAutoHidePollingActive = false;
+        handler.removeCallbacks(mAutoHidePollRunnable);
+    }
+
+    private void updateAutoHideMonitor() {
+        final boolean shouldRun = mAutoHideEnabled && mControlsVisible && !mEditMode
+                && !mPauseOverlayOpen && mActivityActive && isAttachedToWindow();
+        if (!shouldRun) {
+            stopAutoHideMonitor();
+            if (mAutoHidden) {
+                setAutoHidden(false);
+            }
+            return;
+        }
+        if (!mAutoHidePollingActive) {
+            mAutoHidePollingActive = true;
+            handler.removeCallbacks(mAutoHidePollRunnable);
+            handler.postDelayed(mAutoHidePollRunnable, AUTO_HIDE_POLL_MS);
         }
     }
 
@@ -582,6 +706,8 @@ public class VirtualControllerLayout extends RelativeLayout {
      * so focus loss, app switches, pause overlays, or edit mode never leave an input stuck.
      */
     public void releaseAllInputs() {
+        frontMenu.cancel();
+        mAnyTouchActive = false;
         stopCameraSwipe();
         if (stickLeft != null) {
             stickLeft.resetJoystick();
@@ -781,13 +907,29 @@ public class VirtualControllerLayout extends RelativeLayout {
         dispatchAnalog(3, 0f);
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     private void setupTopUtilityListeners() {
+        if (hudWakeOverlay != null) {
+            hudWakeOverlay.setOnTouchListener((v, event) -> {
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    mLastTouchActivityMs = android.os.SystemClock.uptimeMillis();
+                    if (mAutoHidden) {
+                        setAutoHidden(false);
+                    }
+                    return true;
+                }
+                return false;
+            });
+        }
         attachDragOrClickListener(btnHudPause, () -> setPauseOverlayVisible(!mPauseOverlayOpen));
         attachDragOrClickListener(btnHudEdit, this::enterEditMode);
         attachDragOrClickListener(btnHudToggle, () -> {
             mControlsVisible = !mControlsVisible;
+            mAutoHidden = false;
+            mLastTouchActivityMs = android.os.SystemClock.uptimeMillis();
             GameConfigManager.setShowVirtualController(getContext(), mControlsVisible);
             applyControlsVisibility();
+            updateAutoHideMonitor();
         });
         attachEditOnlyDrag(hudFpsContainer);
         attachEditOnlyDrag(stickLeft);
@@ -796,25 +938,31 @@ public class VirtualControllerLayout extends RelativeLayout {
     }
 
     private void applyControlsVisibility() {
+        final boolean effectiveVisible = mControlsVisible && (!mAutoHidden || mEditMode);
         if (controlsContainer != null) {
-            controlsContainer.setVisibility(mControlsVisible ? View.VISIBLE : View.GONE);
+            controlsContainer.setVisibility(effectiveVisible ? View.VISIBLE : View.GONE);
         }
+        if (hudWakeOverlay != null) {
+            final boolean wakeActive = mControlsVisible && mAutoHidden && !mEditMode && !mPauseOverlayOpen;
+            hudWakeOverlay.setVisibility(wakeActive ? View.VISIBLE : View.GONE);
+        }
+        final boolean autoDimmed = mControlsVisible && mAutoHidden && !mEditMode;
         if (btnHudPause != null) {
-            btnHudPause.setAlpha(mControlsVisible ? 0.88f : 0.58f);
+            btnHudPause.setAlpha(effectiveVisible ? 0.88f : (autoDimmed ? 0.32f : 0.58f));
         }
-        // Keep the HUD hide/show eye button ALWAYS visible & clearly styled with slash state when hidden.
+        // Keep the HUD hide/show eye button ALWAYS visible & clearly styled with slash state when manually hidden.
         if (btnHudToggle != null) {
             btnHudToggle.setVisibility(View.VISIBLE);
-            btnHudToggle.setAlpha(mControlsVisible ? 0.88f : 0.72f);
+            btnHudToggle.setAlpha(effectiveVisible ? 0.88f : (autoDimmed ? 0.32f : 0.72f));
             if (btnHudToggle instanceof DanteSigilButtonView) {
                 ((DanteSigilButtonView) btnHudToggle).setToggledOff(!mControlsVisible);
             }
         }
         if (btnHudEdit != null) {
             btnHudEdit.setVisibility(View.VISIBLE);
-            btnHudEdit.setAlpha(mEditMode ? 1f : (mControlsVisible ? 0.88f : 0.58f));
+            btnHudEdit.setAlpha(mEditMode ? 1f : (effectiveVisible ? 0.88f : (autoDimmed ? 0.32f : 0.58f)));
         }
-        if (!mControlsVisible) {
+        if (!effectiveVisible) {
             releaseAllInputs();
         }
     }
@@ -867,8 +1015,10 @@ public class VirtualControllerLayout extends RelativeLayout {
         }
         // Absorb empty-space touches while editing instead of sending them to the SDL surface.
         setClickable(true);
+        mAutoHidden = false;
         mControlsVisible = true;
         applyControlsVisibility();
+        updateAutoHideMonitor();
         if (mPauseOverlayOpen) setPauseOverlayVisible(false);
         setupFpsCounter();
         syncOpacityBar();
@@ -888,9 +1038,12 @@ public class VirtualControllerLayout extends RelativeLayout {
             btnAbilitySlider.setEditMode(false);
         }
         setClickable(false);
+        mAutoHidden = false;
+        mLastTouchActivityMs = android.os.SystemClock.uptimeMillis();
         mControlsVisible = GameConfigManager.isShowVirtualController(getContext());
         applyControlsVisibility();
         setupFpsCounter();
+        updateAutoHideMonitor();
         if (layoutHudEditorBar != null) {
             layoutHudEditorBar.setVisibility(View.GONE);
         }
@@ -1016,8 +1169,11 @@ public class VirtualControllerLayout extends RelativeLayout {
         if (btnToggleControls != null) {
             btnToggleControls.setOnClickListener(v -> {
                 mControlsVisible = !mControlsVisible;
+                mAutoHidden = false;
+                mLastTouchActivityMs = android.os.SystemClock.uptimeMillis();
                 GameConfigManager.setShowVirtualController(getContext(), mControlsVisible);
                 applyControlsVisibility();
+                updateAutoHideMonitor();
             });
         }
 
@@ -1093,6 +1249,8 @@ public class VirtualControllerLayout extends RelativeLayout {
     private void setPauseOverlayVisible(boolean visible) {
         mPauseOverlayOpen = visible;
         if (visible) {
+            mAutoHidden = false;
+            applyControlsVisibility();
             TextView summary = findViewById(R.id.pause_frame_summary);
             boolean ready = stats.seconds() > 0 && hostCallback != null
                     && GameConfigManager.isShowFpsEnabled(getContext());
@@ -1109,6 +1267,10 @@ public class VirtualControllerLayout extends RelativeLayout {
         if (layoutPauseOverlay != null) {
             layoutPauseOverlay.setVisibility(visible ? View.VISIBLE : View.GONE);
         }
+        if (!visible) {
+            mLastTouchActivityMs = android.os.SystemClock.uptimeMillis();
+        }
+        updateAutoHideMonitor();
         if (hostCallback != null) {
             hostCallback.onPauseStateChanged(visible);
         }

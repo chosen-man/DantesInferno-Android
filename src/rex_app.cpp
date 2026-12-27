@@ -10,6 +10,7 @@
  */
 
 #include <rex/rex_app.h>
+#include "menu_transition.h"
 
 #include <cstdlib>
 #include <dlfcn.h>
@@ -126,6 +127,8 @@ void RequestAndroidSurfaceReattach();
 void ProcessPendingAndroidSurfaceTransitions();
 bool IsXenosHostRenderingDisabled() noexcept;
 void NotifyNativeFramePresented() noexcept;
+void ReportHudSceneFrame(uint32_t draws, bool fullscreen_video) noexcept;
+int GetHudSceneMode() noexcept;
 }  // namespace dantes
 #if defined(DANTESINFERNO_NATIVE_RENDERER)
 namespace renderer {
@@ -506,7 +509,17 @@ static int HookedPthreadSetNameNp(pthread_t thread, const char* name) {
     if (pthread_equal(thread, pthread_self())) {
       tid = gettid();
     } else if (g_real_pthread_gettid_np) {
-      tid = g_real_pthread_gettid_np(thread);
+      uintptr_t tval = static_cast<uintptr_t>(thread);
+      bool safe_handle = (tval >= 0x10000);
+      if (safe_handle) {
+        std::lock_guard<std::mutex> lock(g_thread_tracking_mutex);
+        if (g_joined_or_detached_threads.find(thread) != g_joined_or_detached_threads.end()) {
+          safe_handle = false;
+        }
+      }
+      if (safe_handle && IsPointerMapped(reinterpret_cast<const void*>(tval))) {
+        tid = g_real_pthread_gettid_np(thread);
+      }
     }
 
     if (tid > 0) {
@@ -574,6 +587,7 @@ static int HookedPthreadSetNameNp(pthread_t thread, const char* name) {
                             "Pinned EARS streamer thread '%s' (tid %d): nice -12 on Big cpus 4..6 (res=%d, aff=%d)",
                             name, (int)tid, prio_res, aff_res);
       } else if (strstr(name, "MoviePlayer") != nullptr) {
+        dantes::menu::decoder.store(static_cast<uint32_t>(tid), std::memory_order_relaxed);
         // Tier 1.7: .vp6 cutscene video/audio demux & decode thread (nice -10 on Big cores 4..6).
         // Keeping MoviePlayer off slow LITTLE cores prevents .vp6 audio/video stream stalls.
         int prio_res = setpriority(PRIO_PROCESS, tid, -10);
@@ -786,6 +800,12 @@ static_assert(offsetof(rex::ui::vulkan::VulkanDevice::Queue, queue) == 0x28,
 static std::mutex g_vk_create_dev_mutex;
 static const rex::ui::vulkan::VulkanInstance* g_vk_creating_inst = nullptr;
 static PFN_vkCreateDevice g_real_inst_create_device = nullptr;
+static PFN_vkEnumerateDeviceExtensionProperties g_real_inst_enum_dev_exts = nullptr;
+static std::atomic<uint32_t> g_vk_device_create_attempts{0};
+static std::atomic<int32_t> g_vk_last_create_device_result{0};
+static std::string g_vk_last_init_detail;
+static std::atomic<uint32_t> g_xenos_frame_draws{0};
+static std::atomic<int> g_hud_scene_mode{0};
 static VkDevice g_vk_present_queue_2_device = VK_NULL_HANDLE;
 static uint32_t g_vk_present_queue_2_family = UINT32_MAX;
 static VkQueue g_vk_present_queue_2 = VK_NULL_HANDLE;
@@ -1168,6 +1188,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL HookedVkCreateDeviceForSecondQueue(
                                     reinterpret_cast<void*>(q1), patched_fam);
               }
             }
+            g_vk_last_create_device_result.store(static_cast<int32_t>(res),
+                                                 std::memory_order_relaxed);
             return res;
           }
           __android_log_print(ANDROID_LOG_WARN, "DantesVkQueue",
@@ -1177,7 +1199,87 @@ static VKAPI_ATTR VkResult VKAPI_CALL HookedVkCreateDeviceForSecondQueue(
       }
     }
   }
-  return g_real_inst_create_device(physicalDevice, pCreateInfo, pAllocator, pDevice);
+  VkResult fallback_res =
+      g_real_inst_create_device(physicalDevice, pCreateInfo, pAllocator, pDevice);
+  g_vk_last_create_device_result.store(static_cast<int32_t>(fallback_res),
+                                       std::memory_order_relaxed);
+  return fallback_res;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL HookedVkEnumerateDeviceExtPropsSafe(
+    VkPhysicalDevice physicalDevice,
+    const char* pLayerName,
+    uint32_t* pPropertyCount,
+    VkExtensionProperties* pProperties) {
+  if (!g_real_inst_enum_dev_exts) return VK_ERROR_INITIALIZATION_FAILED;
+  VkResult res = g_real_inst_enum_dev_exts(physicalDevice, pLayerName, pPropertyCount, pProperties);
+  // Some Android 15/16 Vulkan loaders append implicit layer extensions between the count
+  // query and the array fill, causing VK_INCOMPLETE. Vulkan guarantees *pPropertyCount entries
+  // were written to pProperties; treating VK_INCOMPLETE as VK_SUCCESS prevents a spurious
+  // 0xC0000001 failure in VulkanDevice::CreateIfSupported.
+  if (pProperties != nullptr && res == VK_INCOMPLETE && pPropertyCount && *pPropertyCount > 0) {
+    __android_log_print(ANDROID_LOG_WARN, "DantesVkInit",
+                        "vkEnumerateDeviceExtensionProperties returned VK_INCOMPLETE (%u filled); continuing",
+                        *pPropertyCount);
+    return VK_SUCCESS;
+  }
+  return res;
+}
+
+static std::string ProbeVulkanInstanceFailureDiagnostic() {
+  void* lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+  if (!lib) {
+    const char* err = dlerror();
+    return std::string("dlopen(libvulkan.so) failed: ") + (err ? err : "unknown");
+  }
+  auto pfn_gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(lib, "vkGetInstanceProcAddr"));
+  if (!pfn_gipa) {
+    dlclose(lib);
+    return "vkGetInstanceProcAddr missing in libvulkan.so";
+  }
+  auto pfn_create_inst =
+      reinterpret_cast<PFN_vkCreateInstance>(pfn_gipa(VK_NULL_HANDLE, "vkCreateInstance"));
+  if (!pfn_create_inst) {
+    dlclose(lib);
+    return "vkCreateInstance symbol missing";
+  }
+  VkApplicationInfo app_info{};
+  app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+  app_info.pApplicationName = "DantesProbe";
+  app_info.apiVersion = VK_API_VERSION_1_1;
+  const char* exts[] = {"VK_KHR_surface", "VK_KHR_android_surface"};
+  VkInstanceCreateInfo ci{};
+  ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+  ci.pApplicationInfo = &app_info;
+  ci.enabledExtensionCount = 2;
+  ci.ppEnabledExtensionNames = exts;
+  VkInstance inst = VK_NULL_HANDLE;
+  VkResult res = pfn_create_inst(&ci, nullptr, &inst);
+  if (res != VK_SUCCESS || inst == VK_NULL_HANDLE) {
+    // Retry with Vulkan 1.0 + zero extensions to distinguish loader vs surface extension issues.
+    app_info.apiVersion = VK_API_VERSION_1_0;
+    ci.enabledExtensionCount = 0;
+    ci.ppEnabledExtensionNames = nullptr;
+    VkResult res_bare = pfn_create_inst(&ci, nullptr, &inst);
+    if (res_bare == VK_SUCCESS && inst != VK_NULL_HANDLE) {
+      auto pfn_destroy =
+          reinterpret_cast<PFN_vkDestroyInstance>(pfn_gipa(inst, "vkDestroyInstance"));
+      if (pfn_destroy) pfn_destroy(inst, nullptr);
+    }
+    dlclose(lib);
+    return fmt::format("vkCreateInstance(1.1+surface)={} bare(1.0)={}",
+                       static_cast<int>(res), static_cast<int>(res_bare));
+  }
+  auto pfn_enum_pd = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(
+      pfn_gipa(inst, "vkEnumeratePhysicalDevices"));
+  auto pfn_destroy =
+      reinterpret_cast<PFN_vkDestroyInstance>(pfn_gipa(inst, "vkDestroyInstance"));
+  uint32_t dev_count = 0;
+  VkResult pd_res = pfn_enum_pd ? pfn_enum_pd(inst, &dev_count, nullptr) : VK_ERROR_FEATURE_NOT_PRESENT;
+  if (pfn_destroy) pfn_destroy(inst, nullptr);
+  dlclose(lib);
+  return fmt::format("vkEnumeratePhysicalDevices res={} count={}",
+                     static_cast<int>(pd_res), dev_count);
 }
 
 static std::unique_ptr<rex::ui::vulkan::VulkanDevice> HookedVulkanDeviceCreateIfSupported(
@@ -1187,32 +1289,106 @@ static std::unique_ptr<rex::ui::vulkan::VulkanDevice> HookedVulkanDeviceCreateIf
     bool with_swapchain) {
   if (!g_real_vk_device_create_if_supported) return nullptr;
   std::lock_guard<std::mutex> lk(g_vk_create_dev_mutex);
+  g_vk_device_create_attempts.fetch_add(1, std::memory_order_relaxed);
+  g_vk_last_create_device_result.store(0, std::memory_order_relaxed);
   g_vk_present_queue_2_device = VK_NULL_HANDLE;
   g_vk_present_queue_2_family = UINT32_MAX;
   g_vk_present_queue_2 = VK_NULL_HANDLE;
   g_vk_gfx_queue_0 = VK_NULL_HANDLE;
   g_vk_gfx_queue_0_mutex = nullptr;
 
-  bool hooked = false;
+  // Defensive guarantee for ARM Mali (e.g. Mali-G615/G57/G68) & mobile Vulkan drivers:
+  // never let optional desktop features abort VulkanDevice::CreateIfSupported.
+  rex::cvar::SetFlagByName("vulkan_require_geometry_shader", "false");
+  rex::cvar::SetFlagByName("vulkan_require_fill_mode_non_solid", "false");
+  rex::cvar::SetFlagByName("vulkan_require_vertex_pipeline_stores_and_atomics", "false");
+
+  std::string probe_summary;
+  bool hooked_create = false;
+  bool hooked_enum_ext = false;
   auto* mut_inst = const_cast<rex::ui::vulkan::VulkanInstance*>(vulkan_instance);
-  if (mut_inst && with_swapchain) {
+  if (mut_inst) {
     auto& ifn = const_cast<rex::ui::vulkan::VulkanInstance::Functions&>(mut_inst->functions());
-    if (ifn.vkCreateDevice && ifn.vkCreateDevice != &HookedVkCreateDeviceForSecondQueue) {
+    if (physical_device != VK_NULL_HANDLE && ifn.vkGetPhysicalDeviceProperties &&
+        ifn.vkGetPhysicalDeviceFeatures) {
+      VkPhysicalDeviceProperties props{};
+      VkPhysicalDeviceFeatures feats{};
+      ifn.vkGetPhysicalDeviceProperties(physical_device, &props);
+      ifn.vkGetPhysicalDeviceFeatures(physical_device, &feats);
+      uint32_t ext_count = 0;
+      bool has_swapchain = false;
+      if (ifn.vkEnumerateDeviceExtensionProperties) {
+        if (ifn.vkEnumerateDeviceExtensionProperties(physical_device, nullptr, &ext_count,
+                                                     nullptr) == VK_SUCCESS &&
+            ext_count > 0 && ext_count <= 1024u) {
+          std::vector<VkExtensionProperties> exts(ext_count);
+          VkResult er = ifn.vkEnumerateDeviceExtensionProperties(physical_device, nullptr,
+                                                                 &ext_count, exts.data());
+          if (er == VK_SUCCESS || er == VK_INCOMPLETE) {
+            for (uint32_t i = 0; i < ext_count; ++i) {
+              if (std::strcmp(exts[i].extensionName, VK_KHR_SWAPCHAIN_EXTENSION_NAME) == 0) {
+                has_swapchain = true;
+                break;
+              }
+            }
+          }
+        }
+      }
+      probe_summary = fmt::format(
+          "{} (api {}.{}.{}, vendor 0x{:04X}, indepBlend={}, fragAtom={}, vtxAtom={}, geom={}, "
+          "nonSolid={}, bc={}, exts={}, swapchain={})",
+          props.deviceName, VK_API_VERSION_MAJOR(props.apiVersion),
+          VK_API_VERSION_MINOR(props.apiVersion), VK_API_VERSION_PATCH(props.apiVersion),
+          props.vendorID, feats.independentBlend ? 1 : 0, feats.fragmentStoresAndAtomics ? 1 : 0,
+          feats.vertexPipelineStoresAndAtomics ? 1 : 0, feats.geometryShader ? 1 : 0,
+          feats.fillModeNonSolid ? 1 : 0, feats.textureCompressionBC ? 1 : 0, ext_count,
+          has_swapchain ? 1 : 0);
+      __android_log_print(ANDROID_LOG_INFO, "DantesVkInit", "Vulkan GPU probe: %s",
+                          probe_summary.c_str());
+      dantes::WriteBootDiagnosticLine("Vulkan probe: " + probe_summary);
+    }
+
+    if (ifn.vkEnumerateDeviceExtensionProperties &&
+        ifn.vkEnumerateDeviceExtensionProperties != &HookedVkEnumerateDeviceExtPropsSafe) {
+      g_real_inst_enum_dev_exts = ifn.vkEnumerateDeviceExtensionProperties;
+      ifn.vkEnumerateDeviceExtensionProperties = &HookedVkEnumerateDeviceExtPropsSafe;
+      hooked_enum_ext = true;
+    }
+    if (with_swapchain && ifn.vkCreateDevice &&
+        ifn.vkCreateDevice != &HookedVkCreateDeviceForSecondQueue) {
       g_vk_creating_inst = vulkan_instance;
       g_real_inst_create_device = ifn.vkCreateDevice;
       ifn.vkCreateDevice = &HookedVkCreateDeviceForSecondQueue;
-      hooked = true;
+      hooked_create = true;
     }
   }
   auto dev = g_real_vk_device_create_if_supported(vulkan_instance, physical_device,
                                                  with_gpu_emulation, with_swapchain);
-  if (hooked) {
+  if (hooked_enum_ext && mut_inst) {
+    auto& ifn = const_cast<rex::ui::vulkan::VulkanInstance::Functions&>(mut_inst->functions());
+    if (ifn.vkEnumerateDeviceExtensionProperties == &HookedVkEnumerateDeviceExtPropsSafe) {
+      ifn.vkEnumerateDeviceExtensionProperties = g_real_inst_enum_dev_exts;
+    }
+    g_real_inst_enum_dev_exts = nullptr;
+  }
+  if (hooked_create && mut_inst) {
     auto& ifn = const_cast<rex::ui::vulkan::VulkanInstance::Functions&>(mut_inst->functions());
     if (ifn.vkCreateDevice == &HookedVkCreateDeviceForSecondQueue) {
       ifn.vkCreateDevice = g_real_inst_create_device;
     }
     g_vk_creating_inst = nullptr;
     g_real_inst_create_device = nullptr;
+  }
+  if (!dev) {
+    const int32_t create_res = g_vk_last_create_device_result.load(std::memory_order_relaxed);
+    g_vk_last_init_detail =
+        fmt::format("{} [vkCreateDevice={}]",
+                    probe_summary.empty() ? "unknown GPU" : probe_summary, create_res);
+    __android_log_print(ANDROID_LOG_ERROR, "DantesVkInit",
+                        "VulkanDevice::CreateIfSupported failed: %s",
+                        g_vk_last_init_detail.c_str());
+    dantes::WriteBootDiagnosticLine("VulkanDevice::CreateIfSupported FAILED: " +
+                                    g_vk_last_init_detail);
   }
   if (!dev || dev->device() != g_vk_present_queue_2_device) {
     g_vk_present_queue_2_device = VK_NULL_HANDLE;
@@ -3373,7 +3549,8 @@ static int DlIteratePatchCallback(struct dl_phdr_info* info, size_t, void*) {
   if (!info->dlpi_name) return 0;
 
   bool is_rexruntime = strstr(info->dlpi_name, "librexruntimerd.so") != nullptr;
-  bool is_downpour = strstr(info->dlpi_name, "libdantes_inferno.so") != nullptr;
+  bool is_downpour = strstr(info->dlpi_name, "libdantes_inferno.so") != nullptr ||
+                     strstr(info->dlpi_name, "libdantes_inferno_tu2.so") != nullptr;
 
   if (is_rexruntime || is_downpour) {
     LibraryGotSlots slots{};
@@ -3500,12 +3677,12 @@ static int DlIteratePatchCallback(struct dl_phdr_info* info, size_t, void*) {
       if (slots.got_pthread_create) {
         PatchGotSlot(slots.got_pthread_create, (void*)&HookedPthreadCreate, (void**)&g_real_pthread_create);
         __android_log_print(ANDROID_LOG_INFO, "BionicPthreadFix",
-                            "Patched libdantes_inferno.so pthread_create GOT slot (%p)", slots.got_pthread_create);
+                            "Patched %s pthread_create GOT slot (%p)", info->dlpi_name, slots.got_pthread_create);
       }
       if (slots.got_pthread_setname_np) {
         PatchGotSlot(slots.got_pthread_setname_np, (void*)&HookedPthreadSetNameNp, (void**)&g_real_pthread_setname_np);
         __android_log_print(ANDROID_LOG_INFO, "BionicPthreadFix",
-                            "Patched libdantes_inferno.so pthread_setname_np GOT slot (%p)", slots.got_pthread_setname_np);
+                            "Patched %s pthread_setname_np GOT slot (%p)", info->dlpi_name, slots.got_pthread_setname_np);
       }
       if (slots.got_resolve_indirect) {
         PatchGotSlot(slots.got_resolve_indirect, (void*)&HookedResolveIndirectFunction,
@@ -3514,7 +3691,8 @@ static int DlIteratePatchCallback(struct dl_phdr_info* info, size_t, void*) {
           g_invalid_function_trap_ptr.store(g_real_resolve_indirect(0), std::memory_order_release);
         }
         __android_log_print(ANDROID_LOG_INFO, "BionicPthreadFix",
-                            "Patched libdantes_inferno.so ResolveIndirectFunction GOT slot (%p, trap=%p)",
+                            "Patched %s ResolveIndirectFunction GOT slot (%p, trap=%p)",
+                            info->dlpi_name,
                             slots.got_resolve_indirect,
                             reinterpret_cast<void*>(g_invalid_function_trap_ptr.load(std::memory_order_relaxed)));
       }
@@ -5304,6 +5482,7 @@ static VKAPI_ATTR void VKAPI_CALL HookedVkCmdDraw(
     uint32_t instanceCount,
     uint32_t firstVertex,
     uint32_t firstInstance) {
+  g_xenos_frame_draws.fetch_add(1, std::memory_order_relaxed);
   auto& b = t_vk_batcher;
   b.EnsureIdleOrSameCmd(cmd);
   if (b.state == VkCmdBatcher::State::InRenderPass) {
@@ -5330,6 +5509,7 @@ static VKAPI_ATTR void VKAPI_CALL HookedVkCmdDrawIndexed(
     uint32_t firstIndex,
     int32_t vertexOffset,
     uint32_t firstInstance) {
+  g_xenos_frame_draws.fetch_add(1, std::memory_order_relaxed);
   auto& b = t_vk_batcher;
   b.EnsureIdleOrSameCmd(cmd);
   if (b.state == VkCmdBatcher::State::InRenderPass) {
@@ -5880,6 +6060,10 @@ static VKAPI_ATTR VkResult VKAPI_CALL HookedVkQueuePresentKHR(
   }
   if (res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR) {
     g_vk_presents.fetch_add(1, std::memory_order_relaxed);
+    if (!dantes::IsXenosHostRenderingDisabled()) {
+      const uint32_t frame_draws = g_xenos_frame_draws.exchange(0, std::memory_order_relaxed);
+      dantes::ReportHudSceneFrame(frame_draws, false);
+    }
     AdpfOnFramePresented();
     if ((g_vk_pipeline_cache.present_count.fetch_add(1, std::memory_order_relaxed) & 63u) == 0u) {
       MaybeScheduleBackgroundVkCacheFlush();
@@ -6601,6 +6785,36 @@ void NotifyNativeFramePresented() noexcept {
                         static_cast<int>(tid), aff_res);
   }
   AdpfOnFramePresented();
+}
+
+void ReportHudSceneFrame(uint32_t draws, bool fullscreen_video) noexcept {
+  // Classify rendered frames with hysteresis for Smart Auto-Hide HUD:
+  //   0 = boot/unknown, 1 = intro logo / fullscreen .vp6 video cutscene, 2 = 3D gameplay.
+  static std::atomic<uint32_t> s_video_streak{0};
+  static std::atomic<uint32_t> s_gameplay_streak{0};
+  const bool is_video_or_logo = fullscreen_video || (draws <= 8u);
+  const bool is_gameplay_3d = !fullscreen_video && (draws >= 45u);
+  if (is_video_or_logo) {
+    s_gameplay_streak.store(0, std::memory_order_relaxed);
+    const uint32_t v = s_video_streak.fetch_add(1, std::memory_order_relaxed) + 1u;
+    if (v >= 12u) {
+      g_hud_scene_mode.store(1, std::memory_order_relaxed);
+    }
+  } else if (is_gameplay_3d) {
+    s_video_streak.store(0, std::memory_order_relaxed);
+    const uint32_t g = s_gameplay_streak.fetch_add(1, std::memory_order_relaxed) + 1u;
+    if (g >= 10u) {
+      g_hud_scene_mode.store(2, std::memory_order_relaxed);
+    }
+  } else {
+    // Intermediate UI/menu draw count (9..44): keep current state stable without flickering.
+    s_video_streak.store(0, std::memory_order_relaxed);
+    s_gameplay_streak.store(0, std::memory_order_relaxed);
+  }
+}
+
+int GetHudSceneMode() noexcept {
+  return g_hud_scene_mode.load(std::memory_order_relaxed);
 }
 
 void SignalSdlMainLoop() noexcept {
@@ -7917,9 +8131,15 @@ bool ReXApp::ConstructRuntime(const PathConfig& paths) {
   if (XFAILED(status)) {
     auto msg = fmt::format("Failed to load XEX ({}): {:08X}", xex_image, status);
     REXLOG_ERROR("{}", msg);
+#if defined(__ANDROID__)
+    dantes::SetLastBootError(msg);
+#endif
     rex::ShowSimpleMessageBox(rex::SimpleMessageBoxType::Error, msg);
     return false;
   }
+#if defined(__ANDROID__)
+  dantes::WriteBootDiagnosticLine("LoadXexImage: OK (" + xex_image + ")");
+#endif
 
   OnPostLoadXexImage();
 
@@ -8001,12 +8221,22 @@ bool ReXApp::SetupPresentation() {
   if (config_.graphics) {
     X_STATUS status = config_.graphics->SetupPresentation(&app_context());
     if (XFAILED(status)) {
+      std::string detail;
+#if defined(__ANDROID__)
+      if (g_vk_device_create_attempts.load(std::memory_order_relaxed) == 0u) {
+        detail = ProbeVulkanInstanceFailureDiagnostic();
+        dantes::WriteBootDiagnosticLine("VulkanInstance probe FAILED: " + detail);
+      } else {
+        std::lock_guard<std::mutex> lk(g_vk_create_dev_mutex);
+        detail = g_vk_last_init_detail;
+      }
+#endif
       auto msg = fmt::format(
-          "Vulkan GPU initialization failed (status 0x{:08X}). Your GPU driver may lack a required "
-          "Vulkan feature or Turnip driver is incompatible — try switching GPU driver or enabling "
-          "Safe Compatibility Mode in Settings.",
-          static_cast<uint32_t>(status));
-      REXLOG_ERROR("Graphics presentation setup failed: {:08X}", status);
+          "Vulkan GPU initialization failed (status 0x{:08X}){}{}. Your GPU driver may lack a "
+          "required Vulkan feature or Turnip driver is incompatible — try switching GPU driver or "
+          "enabling Safe Compatibility Mode in Settings.",
+          static_cast<uint32_t>(status), detail.empty() ? "" : " — ", detail);
+      REXLOG_ERROR("Graphics presentation setup failed: {:08X} ({})", status, detail);
 #if defined(__ANDROID__)
       dantes::SetLastBootError(msg);
 #endif
@@ -8171,14 +8401,21 @@ void ReXApp::LaunchModule() {
 #endif
 
     OnPreLaunchModule();
-
 #if defined(__ANDROID__)
+    if (!dantes::GetLastBootError().empty()) {
+      __android_log_print(ANDROID_LOG_ERROR, "DantesLaunch",
+                          "Aborting module launch after OnPreLaunchModule error: %s",
+                          dantes::GetLastBootError().c_str());
+      app_context().QuitFromUIThread();
+      return;
+    }
     __android_log_print(ANDROID_LOG_INFO, "DantesLaunch", "Calling runtime_->PrepareModuleLaunch()...");
 #endif
     auto main_thread = runtime_->PrepareModuleLaunch();
     if (!main_thread) {
 #if defined(__ANDROID__)
       __android_log_print(ANDROID_LOG_ERROR, "DantesLaunch", "PrepareModuleLaunch FAILED (null main_thread)");
+      dantes::SetLastBootError("PrepareModuleLaunch failed (executable could not start).");
 #endif
       REXLOG_ERROR("Failed to launch module");
       app_context().QuitFromUIThread();
@@ -8187,6 +8424,7 @@ void ReXApp::LaunchModule() {
 
 #if defined(__ANDROID__)
     __android_log_print(ANDROID_LOG_INFO, "DantesLaunch", "PrepareModuleLaunch succeeded! Thread=%p. Resuming main_thread...", main_thread.get());
+    dantes::WriteBootDiagnosticLine("PrepareModuleLaunch: OK");
 #endif
 
     auto* graphics_system = runtime_->graphics_system();
