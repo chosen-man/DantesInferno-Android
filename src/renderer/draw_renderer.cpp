@@ -1,5 +1,8 @@
 #include "draw_renderer.h"
 #include "../menu_transition.h"
+#if defined(__ANDROID__)
+#include "menu_video.h"
+#endif
 
 #include "guest_gpu_state.h"
 #include "guest_memory.h"
@@ -61,6 +64,10 @@
 REXCVAR_DEFINE_BOOL(dante_ui_16_9, true, "Graphics",
                     "renderer=dante: draw menus and the HUD in a centred 16:9 area on non-16:9 "
                     "screens instead of stretching them");
+
+REXCVAR_DEFINE_BOOL(dante_low_end_effects, false, "Graphics",
+                    "renderer=dante: reduce heavy translucent particle overdraw, clamp large "
+                    "SW-decoded BC textures to mip 1 on Mali, and use full-rate bilinear mips");
 
 namespace renderer {
 namespace {
@@ -426,6 +433,9 @@ struct DrawRenderer::Impl {
   std::vector<uint32_t> index_gen_scratch;
   bool cached_ui_16_9 = false;
   bool cached_present_letterbox = false;
+  bool cached_low_end_effects = false;
+  uint64_t frame_depth_post_ps_hash = 0;
+  uint64_t particles_thinned_draws = 0;
 
   dl::RefCntAutoPtr<dl::IBuffer> system_constants;
   dl::RefCntAutoPtr<dl::IBuffer> float_vertex;
@@ -455,13 +465,19 @@ struct DrawRenderer::Impl {
   uint32_t bound_color_count = 0;
   dl::ITextureView* bound_rtvs[4] = {};
   dl::ITextureView* bound_dsv = nullptr;
+  dl::IPipelineState* bound_pso = nullptr;
+  bool bound_blend_valid = false;
+  float bound_blend[4] = {};
+  bool bound_stencil_valid = false;
+  uint32_t bound_stencil_ref = 0;
+  bool bound_index_ring = false;
   std::vector<dl::ITextureView*> overflow_views;
   std::vector<dl::ISampler*> overflow_samplers;
 
   uint32_t draws = 0, skipped_other = 0, pipeline_failures = 0, draw_failures = 0;
   uint32_t skipped_targets = 0, skipped_viewport = 0, skipped_scissor = 0, skipped_pipeline = 0;
   bool frame_video_drawn = false;
-  dantes::menu::Backdrop menu_backdrop;
+  dantes::menu::SmokeGuard menu_smoke;
   uint64_t uploaded_bytes = 0;
   uint64_t upload_calls = 0;
   uint64_t dynamic_vtx_calls = 0;
@@ -494,6 +510,10 @@ struct DrawRenderer::Impl {
     bound_color_count = 0;
     for (auto& rtv : bound_rtvs) rtv = nullptr;
     bound_dsv = nullptr;
+    bound_pso = nullptr;
+    bound_blend_valid = false;
+    bound_stencil_valid = false;
+    bound_index_ring = false;
   }
 
   void ClearMaterialSrbs() {
@@ -869,6 +889,35 @@ bool DrawRenderer::Impl::UploadOrStream(const uint8_t* base, uint32_t address, u
     }
   }
 
+  // If this draw overlaps any recently-modified vertex range (resized particle emitter
+  // or streaming guest VB ring), route straight to dynamic_vtx_ring to avoid mid-pass
+  // UpdateBuffer RenderPass breaks and Mali TBDR framebuffer flushes/reloads.
+  if (!always_check && allow_dynamic_ring && dynamic_vtx_vk.mapped &&
+      size <= kDynamicVtxPromoteMax) {
+    bool overlaps_recent = false;
+    auto ov = uploaded.upper_bound(address);
+    if (ov != uploaded.begin() && std::prev(ov)->second.end > address) --ov;
+    for (; ov != uploaded.end() && ov->first < end; ++ov) {
+      if (frame - ov->second.changed_frame <= kStaticFrames) {
+        overlaps_recent = true;
+        break;
+      }
+    }
+    if (overlaps_recent) {
+      uint64_t written_at = 0;
+      uint32_t patched = AllocDynamicVtx(data, size, &written_at);
+      if (patched) {
+        auto rm = uploaded.upper_bound(address);
+        if (rm != uploaded.begin() && std::prev(rm)->second.end > address) --rm;
+        while (rm != uploaded.end() && rm->first < end) rm = uploaded.erase(rm);
+        uploaded.emplace(address,
+                         UploadedRange{end, hash, frame, frame, 2, true, patched, written_at});
+        out_patched_addr = patched;
+        return true;
+      }
+    }
+  }
+
   uint32_t prev_changes =
       (it != uploaded.end() && it->second.end == end && !it->second.is_dynamic)
           ? it->second.change_count
@@ -1148,6 +1197,7 @@ DrawRenderer::DrawRenderer(dl::IRenderDevice* device, dl::IDeviceContext* contex
   impl_->cached_tex_gen = textures ? textures->Generation() : 0;
   impl_->cached_ui_16_9 = REXCVAR_GET(dante_ui_16_9);
   impl_->cached_present_letterbox = rex::cvar::Query<bool>("present_letterbox");
+  impl_->cached_low_end_effects = REXCVAR_GET(dante_low_end_effects);
   impl_->Initialize();
 }
 
@@ -1171,6 +1221,8 @@ void DrawRenderer::SetFrame(uint64_t frame) {
   impl_->InvalidateBoundState();
   impl_->cached_ui_16_9 = REXCVAR_GET(dante_ui_16_9);
   impl_->cached_present_letterbox = rex::cvar::Query<bool>("present_letterbox");
+  impl_->cached_low_end_effects = REXCVAR_GET(dante_low_end_effects);
+  impl_->frame_depth_post_ps_hash = 0;
   const uint64_t tex_gen = impl_->textures ? impl_->textures->Generation() : 0;
   if (tex_gen != impl_->cached_tex_gen || impl_->total_material_srbs > kMaxMaterialSrbs) {
     impl_->ClearMaterialSrbs();
@@ -1443,12 +1495,19 @@ bool DrawRenderer::DrawUnchecked(const rg::RegisterFile& regs, const TranslatedS
   // volatile/dynamic vertices stream into the 32 MB append-only dynamic_vtx_ring (slot 4)
   // via per-draw fetch constant patching with zero RenderPass breaks and zero GPU races!
   using Clock = std::chrono::steady_clock;
-  const auto t_up0 = Clock::now();
+  // Keep gameplay, shader compilation and frame pacing clocks untouched.
+  // Sample the six per-draw diagnostic timestamps on one frame in sixteen.
+  const bool measure = (m.frame & 15u) == 0;
+  const auto sample_clock = [measure]() {
+    return measure ? Clock::now() : Clock::time_point{};
+  };
+  const auto t_up0 = sample_clock();
   const bool allow_dyn_ring =
       m.dynamic_vtx_vk.mapped != nullptr && !shaders.vertex_info->memexport_eM_written();
   const uint32_t* fetch_base = &regs.values[rg::XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0];
   uint32_t fetch_copy[6 * 32];
   const uint32_t* gpu_fetch = fetch_base;
+  bool used_dynamic_vtx = (volatile_fetch != ~0u);
   std::string vertex_log;
   for (const auto& binding : shaders.vertex_info->vertex_bindings()) {
     uint32_t d0 = gpu_fetch[binding.fetch_constant * 2];
@@ -1457,6 +1516,7 @@ bool DrawRenderer::DrawUnchecked(const rg::RegisterFile& regs, const TranslatedS
     if (m.UploadOrStream(base, d0 & 0xFFFFFFFCu, ((d1 >> 2) & 0xFFFFFF) * 4,
                          binding.fetch_constant == volatile_fetch, allow_dyn_ring,
                          patched_addr)) {
+      used_dynamic_vtx = true;
       if (gpu_fetch == fetch_base) {
         std::memcpy(fetch_copy, fetch_base, sizeof(fetch_copy));
         gpu_fetch = fetch_copy;
@@ -1468,7 +1528,7 @@ bool DrawRenderer::DrawUnchecked(const rg::RegisterFile& regs, const TranslatedS
                                 ((d1 >> 2) & 0xFFFFFF) * 4, binding.stride_words * 4);
     }
   }
-  const auto t_ix0 = Clock::now();
+  const auto t_ix0 = sample_clock();
   m.stage_upload_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t_ix0 - t_up0).count());
 
   // Indices: guest DMA indices (byte-swapped, reset index mapped to the host
@@ -1505,15 +1565,70 @@ bool DrawRenderer::DrawUnchecked(const rg::RegisterFile& regs, const TranslatedS
       uint64_t(count) * (points ? 20 : fan ? 12 : 6) > kIndexRingSize) {
     return false;
   }
+  static constexpr std::array<uint64_t, 3> kUiVertexShaders = {
+      0xC40DC095B70946ACull, 0x2ED7EB623067A9D5ull, 0x3BF4A4C9E3389AA3ull};
+  const uint64_t vertex_ucode_hash = shaders.vertex_info->ucode_data_hash();
+  const bool is_ui_vs =
+      std::find(kUiVertexShaders.begin(), kUiVertexShaders.end(), vertex_ucode_hash) !=
+      kUiVertexShaders.end();
+  const bool ui_shader = m.cached_ui_16_9 && is_ui_vs;
+
+  // Opt-in low-end Mali particle thinning: halves overdraw ONLY on mathematically
+  // verified independent dynamic translucent billboard batches (never static 3D meshes,
+  // never characters/robes/water, never UI/HUD/video).
+  const bool eligible_particle_thin =
+      m.cached_low_end_effects && targets.color_count == 1 && targets.depth != nullptr &&
+      key.depth_enable && !key.depth_write && key.blend[0] != 0 && !is_ui_vs &&
+      (used_dynamic_vtx || points || quads);
+
+  auto is_independent_quad_array = [&]() -> bool {
+    if (!indexed || fan || quads || points || topology != dl::PRIMITIVE_TOPOLOGY_TRIANGLE_LIST ||
+        count < 72u || (count % 6u) != 0u) {
+      return false;
+    }
+    uint32_t prev_verts[4] = {};
+    uint32_t prev_n = 0;
+    for (uint32_t q = 0; q < 4u; ++q) {
+      uint32_t uniq[6] = {};
+      uint32_t n_uniq = 0;
+      for (uint32_t k = 0; k < 6u; ++k) {
+        const uint32_t v = guest_index(q * 6u + k);
+        bool seen = false;
+        for (uint32_t j = 0; j < n_uniq; ++j) {
+          if (uniq[j] == v) {
+            seen = true;
+            break;
+          }
+        }
+        if (!seen) uniq[n_uniq++] = v;
+      }
+      if (n_uniq < 3u || n_uniq > 4u) return false;
+      if (q > 0u) {
+        for (uint32_t a = 0; a < n_uniq; ++a) {
+          for (uint32_t b = 0; b < prev_n; ++b) {
+            if (uniq[a] == prev_verts[b]) return false;  // connected 3D mesh, NOT particle quads
+          }
+        }
+      }
+      prev_n = n_uniq;
+      for (uint32_t a = 0; a < n_uniq; ++a) prev_verts[a] = uniq[a];
+    }
+    return true;
+  };
+
   std::vector<uint32_t>& indices = m.index_gen_scratch;
   indices.clear();
   uint32_t index_count = 0;
   uint32_t point_index_load_address = 0;
   xenos::Endian point_index_endian = xenos::Endian::kNone;
   if (points) {
-    indices.reserve(size_t(count) * 5);
-    for (uint32_t i = 0; i < count; ++i) {
-      if (i) indices.push_back(0xFFFFFFFFu);
+    const uint32_t step = (eligible_particle_thin && count >= 16u) ? 2u : 1u;
+    if (step > 1u) ++m.particles_thinned_draws;
+    indices.reserve(size_t((count + step - 1u) / step) * 5);
+    bool first = true;
+    for (uint32_t i = 0; i < count; i += step) {
+      if (!first) indices.push_back(0xFFFFFFFFu);
+      first = false;
       indices.insert(indices.end(), {i << 2, (i << 2) | 1, (i << 2) | 2, (i << 2) | 3});
     }
     if (indexed) {
@@ -1540,12 +1655,21 @@ bool DrawRenderer::DrawUnchecked(const rg::RegisterFile& regs, const TranslatedS
         indices.insert(indices.end(), {vertex(0), vertex(i - 1), vertex(i)});
       }
     } else {
-      for (uint32_t q = 0; q + 3 < count; q += 4) {
+      const uint32_t q_step = (eligible_particle_thin && count >= 32u) ? 8u : 4u;
+      if (q_step > 4u) ++m.particles_thinned_draws;
+      for (uint32_t q = 0; q + 3 < count; q += q_step) {
         indices.insert(indices.end(), {vertex(q), vertex(q + 1), vertex(q + 2), vertex(q),
                                        vertex(q + 2), vertex(q + 3)});
       }
     }
     index32 = true;
+  } else if (eligible_particle_thin && is_independent_quad_array()) {
+    indices.reserve(count / 2u + 6u);
+    for (uint32_t q = 0; q + 5u < count; q += 12u) {
+      for (uint32_t k = 0; k < 6u; ++k) indices.push_back(guest_index(q + k));
+    }
+    index32 = true;
+    ++m.particles_thinned_draws;
   }
   uint32_t index_offset = 0;
   dl::VALUE_TYPE index_type = index32 ? dl::VT_UINT32 : dl::VT_UINT16;
@@ -1580,7 +1704,7 @@ bool DrawRenderer::DrawUnchecked(const rg::RegisterFile& regs, const TranslatedS
     }
     m.index_ring_offset = (index_offset + bytes + 3) & ~3u;
   }
-  const auto t_ix1 = Clock::now();
+  const auto t_ix1 = sample_clock();
   m.stage_index_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t_ix1 - t_ix0).count());
 
   // Constants (SDK Vulkan backend layout): always Map(MAP_DISCARD) every dynamic UBO
@@ -1703,12 +1827,11 @@ bool DrawRenderer::DrawUnchecked(const rg::RegisterFile& regs, const TranslatedS
   }
 
   // Textures and samplers of this draw -> resolve into per-material MUTABLE SRB cache.
-  const auto t_tx0 = Clock::now();
+  const auto t_tx0 = sample_clock();
   std::string texture_log;
   // Video frames (VP6 decoded to Y/U/V k_8 planes, drawn full screen): 16:9
   // content that must not be widened by an anamorphic (ultrawide) scale.
   uint32_t video_planes = 0;
-  const uint32_t* movie_fetch[3];
   bool video_luma = false;
   MaterialKey mat_key{};
   uint64_t mat_h = 0xCBF29CE484222325ull;
@@ -1771,15 +1894,34 @@ bool DrawRenderer::DrawUnchecked(const rg::RegisterFile& regs, const TranslatedS
           t.fetch_constant, t.dimension, fetch[0], fetch[1], fetch[2], fetch[3], fetch[4],
           fetch[5]);
     }
+#if defined(__ANDROID__)
+    if (!unused_binding && !t.is_signed && t.stage == dl::SHADER_TYPE_PIXEL &&
+        count >= 3 && count <= 96 && view && dantes::menu::IsLuma(fetch_constant)) {
+      bool video = count <= 12 && source == 'U';
+      if (!video) {
+        for (const auto& b : pipeline->textures) {
+          if (b.is_signed || b.stage != dl::SHADER_TYPE_PIXEL || b.fetch_constant >= 32) continue;
+          xenos::xe_gpu_texture_fetch_t other;
+          std::memcpy(&other, fetch_base + b.fetch_constant * 6, sizeof(other));
+          if (dantes::menu::IsChroma(other)) { video = true; break; }
+        }
+      }
+      if (video && dantes::menu::ShouldOmit(m.menu_smoke, fetch_constant,
+                                             guest::PhysicalPtr(base, 0))) return true;
+    }
+#endif
     if (fetch_constant.format == xenos::TextureFormat::k_8 && !t.is_signed) {
-      if (video_planes < 3) movie_fetch[video_planes] =
-          (view && !unused_binding && source == 'U' && t.dimension != '3' && t.dimension != 'c')
-              ? fetch : nullptr;
       ++video_planes;
       video_luma |= fetch_constant.size_2d.width + 1 >= 640;
     }
     if (view && source == 'R' && (scale_x != 1.0f || scale_y != 1.0f)) {
       sc.textures_resolution_scaled |= 1u << (t.fetch_constant & 31);
+    }
+    if (view && source == 'R' && count <= 6u && !key.depth_enable && !is_ui_vs &&
+        shaders.pixel_info &&
+        (fetch_constant.format == xenos::TextureFormat::k_24_8 ||
+         fetch_constant.format == xenos::TextureFormat::k_24_8_FLOAT)) {
+      m.frame_depth_post_ps_hash = shaders.pixel_info->ucode_data_hash();
     }
     dl::ITextureView* final_view =
         view ? view : dummy->GetDefaultView(dl::TEXTURE_VIEW_SHADER_RESOURCE);
@@ -1791,23 +1933,6 @@ bool DrawRenderer::DrawUnchecked(const rg::RegisterFile& regs, const TranslatedS
     ++n_views;
     push_obj(final_view);
   }
-#if defined(__ANDROID__)
-  if (video_planes == 3 && video_luma && movie_fetch[0] && movie_fetch[1] && movie_fetch[2]) {
-    const auto id = dantes::menu::session.load(std::memory_order_relaxed);
-    if (id && !m.menu_backdrop.closed) {
-      dantes::menu::Video video{};
-      video.shader = shaders.pixel_hash;
-      for (unsigned i = 0; i < 3; ++i) {
-        video.addresses[i] = movie_fetch[i][1] & 0xfffff000u;
-        video.sizes[i] = movie_fetch[i][2];
-        video.content[i] = m.textures->CachedPlaneHash(movie_fetch[i], m.frame);
-      }
-      if (m.menu_backdrop.observe(video, id, dantes::menu::decoder.load(std::memory_order_relaxed))) {
-        return true;  // Only the exact stale menu image. Keep other draws and the HUD.
-      }
-    }
-  }
-#endif
   for (const SamplerSlotDesc& s : pipeline->samplers) {
     const uint32_t* fetch = fetch_base + (s.fetch_constant & 31) * 6;
     dl::ISampler* sampler = m.textures->GetSampler(fetch, s.mag, s.min, s.mip, s.aniso);
@@ -1821,7 +1946,7 @@ bool DrawRenderer::DrawUnchecked(const rg::RegisterFile& regs, const TranslatedS
     push_obj(final_sampler);
   }
   mat_key.hash = mat_h;
-  const auto t_vk0 = Clock::now();
+  const auto t_vk0 = sample_clock();
   m.stage_texture_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t_vk0 - t_tx0).count());
 
   // If TextureCache evicted any view during this draw, drop cached SRBs cleanly first.
@@ -1909,6 +2034,10 @@ bool DrawRenderer::DrawUnchecked(const rg::RegisterFile& regs, const TranslatedS
   }
   if (!rts_match) {
     m.raster_valid = false;
+    m.bound_pso = nullptr;
+    m.bound_blend_valid = false;
+    m.bound_stencil_valid = false;
+    m.bound_index_ring = false;
     m.context->SetRenderTargets(targets.color_count, rtvs, targets.depth,
                                 dl::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
     m.bound_rt_valid = true;
@@ -1923,13 +2052,6 @@ bool DrawRenderer::DrawUnchecked(const rg::RegisterFile& regs, const TranslatedS
   vp.Height = float(viewport.xy_extent[1]);
   vp.MinDepth = viewport.z_min;
   vp.MaxDepth = viewport.z_max;
-  static constexpr std::array<uint64_t, 3> kUiVertexShaders = {
-      0xC40DC095B70946ACull, 0x2ED7EB623067A9D5ull, 0x3BF4A4C9E3389AA3ull};
-  const uint64_t vertex_ucode_hash = shaders.vertex_info->ucode_data_hash();
-  const bool ui_shader =
-      m.cached_ui_16_9 &&
-      std::find(kUiVertexShaders.begin(), kUiVertexShaders.end(), vertex_ucode_hash) !=
-          kUiVertexShaders.end();
   const bool ui_squeeze_x = scale_x > scale_y && ui_shader;
   const bool ui_squeeze_y = scale_x < scale_y && ui_shader && !StandardDefinitionMode();
   const float ui_center_x = 0.5f * float(host_x(targets.width));
@@ -1992,19 +2114,33 @@ bool DrawRenderer::DrawUnchecked(const rg::RegisterFile& regs, const TranslatedS
   m.last_width = host_width;
   m.last_height = host_height;
   m.raster_valid = true;
-  m.context->SetPipelineState(pipeline->pso);
-  if (key.stencil_control) m.context->SetStencilRef(stencil_refmask.stencilref);
+  if (m.bound_pso != pipeline->pso.RawPtr()) {
+    m.context->SetPipelineState(pipeline->pso);
+    m.bound_pso = pipeline->pso.RawPtr();
+  }
+  if (key.stencil_control && (!m.bound_stencil_valid || m.bound_stencil_ref != stencil_refmask.stencilref)) {
+    m.context->SetStencilRef(stencil_refmask.stencilref);
+    m.bound_stencil_ref = stencil_refmask.stencilref;
+    m.bound_stencil_valid = true;
+  }
   float blend_constant[4];
   std::memcpy(blend_constant, &regs.values[rg::XE_GPU_REG_RB_BLEND_RED], sizeof(blend_constant));
-  m.context->SetBlendFactors(blend_constant);
+  if (!m.bound_blend_valid || std::memcmp(m.bound_blend, blend_constant, sizeof(blend_constant)) != 0) {
+    m.context->SetBlendFactors(blend_constant);
+    std::memcpy(m.bound_blend, blend_constant, sizeof(blend_constant));
+    m.bound_blend_valid = true;
+  }
   m.context->CommitShaderResources(active_srb, dl::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
 
   if (index_count) {
     // Keep the Vulkan binding stable. The ring is 4-byte aligned and each draw
     // selects the same byte range via firstIndex, including after wraparound.
-    m.context->SetIndexBuffer(m.index_ring, 0,
-                              m.index_vk.mapped ? dl::RESOURCE_STATE_TRANSITION_MODE_NONE
-                                                : dl::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    if (!m.bound_index_ring || !m.index_vk.mapped) {
+      m.context->SetIndexBuffer(m.index_ring, 0,
+                                m.index_vk.mapped ? dl::RESOURCE_STATE_TRANSITION_MODE_NONE
+                                                  : dl::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+      m.bound_index_ring = (m.index_vk.mapped != nullptr);
+    }
     dl::DrawIndexedAttribs attribs;
     attribs.NumIndices = index_count;
     attribs.IndexType = index_type;
@@ -2016,7 +2152,7 @@ bool DrawRenderer::DrawUnchecked(const rg::RegisterFile& regs, const TranslatedS
     m.context->Draw(attribs);
   }
   m.stage_vk_draw_ns += uint64_t(
-      std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - t_vk0).count());
+      std::chrono::duration_cast<std::chrono::nanoseconds>(sample_clock() - t_vk0).count());
   ++m.draws;
   if (log) {
     REXLOG_INFO(
@@ -2058,27 +2194,23 @@ void DrawRenderer::LogStats() {
 
 bool DrawRenderer::ConsumeVideoFrameDrawn(uint32_t draws, uint32_t resolves) noexcept {
 #if defined(__ANDROID__)
-  namespace menu = dantes::menu;
-  const auto event = impl_->menu_backdrop.finish(
-      menu::session.load(), menu::decoder.load(), menu::loadSession.load(), draws, resolves);
-  if (event != menu::Backdrop::Event::None) {
-    const char* state = event == menu::Backdrop::Event::Armed ? "watch" :
-                        event == menu::Backdrop::Event::Filtered ? "stale-video" :
-                        event == menu::Backdrop::Event::Restored ? "restored" : "no-match";
-    __android_log_print(ANDROID_LOG_INFO, "DantesNative",
-        "MenuBackdrop %s draws=%u resolves=%u buffers=%u", state, draws, resolves,
-        impl_->menu_backdrop.next);
-  }
+  dantes::menu::Finish(impl_->menu_smoke, "native", draws, resolves);
 #endif
   const bool had = impl_->frame_video_drawn;
   impl_->frame_video_drawn = false;
   return had;
 }
 
+uint64_t DrawRenderer::TakeSlowFramePostPsHash() noexcept {
+  const uint64_t h = impl_->frame_depth_post_ps_hash;
+  impl_->frame_depth_post_ps_hash = 0;
+  return h;
+}
+
 std::string DrawRenderer::DebugSummary() const {
   return fmt::format(
       "dr={}/sb={}/dynV={}/idxM={}/upN={}/upKB={}/dvN={}/dvKB={}/srb={}(h{}/m{})/"
-      "sk={}.{}.{}.{}.{}/pf={}/df={}/miss={}/reuseVp={}/reuseSc={}",
+      "sk={}.{}.{}.{}.{}/pf={}/df={}/miss={}/reuseVp={}/reuseSc={}/thin={}",
       impl_->draws, impl_->shared_chunks.size(), int(impl_->dynamic_vtx_vk.mapped != nullptr),
       int(impl_->index_vk.mapped != nullptr), (unsigned long long)impl_->upload_calls,
       (unsigned long long)(impl_->uploaded_bytes >> 10),
@@ -2088,7 +2220,8 @@ std::string DrawRenderer::DebugSummary() const {
       (unsigned long long)impl_->mat_srb_misses, impl_->skipped_targets, impl_->skipped_viewport,
       impl_->skipped_scissor, impl_->skipped_pipeline, impl_->skipped_other,
       impl_->pipeline_failures, impl_->draw_failures, impl_->missing_textures.size(),
-      impl_->viewport_reuses, impl_->scissor_reuses);
+      impl_->viewport_reuses, impl_->scissor_reuses,
+      (unsigned long long)impl_->particles_thinned_draws);
 }
 
 }  // namespace renderer

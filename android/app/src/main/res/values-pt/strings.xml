@@ -32,6 +32,7 @@
     <string name="select_source_iso">💿 Imagem de disco Xbox 360 (.iso)</string>
     <string name="folder_linked_success">Pasta vinculada: %1$s</string>
     <string name="folder_missing_xex">A pasta selecionada não contém default.xex</string>
+    <string name="folder_missing_file">Arquivo obrigatório %1$s ausente na pasta selecionada.</string>
     <string name="select_folder_toast">Escolha a pasta que contém default.xex</string>
     <string name="gpu_driver_turnip_short">GPU: Driver Turnip</string>
     <string name="gpu_driver_system_short">GPU: Driver Sistema Vulkan</string>
@@ -330,4 +331,29 @@
     <string name="desc_native_renderer">Substitui a emulação da GPU Xenos pelo renderizador nativo DiligentCore Vulkan. Volta automaticamente para Xenos se falhar ao iniciar. Requer reiniciar o app.</string>
     <string name="native_renderer_enabled_toast">Renderizador nativo ativado. Reinicie o app para aplicar.</string>
     <string name="native_renderer_disabled_toast">Renderizador Xenos restaurado (padrão). Reinicie o app para aplicar.</string>
+    <string name="section_dlc_content">DLC E EXTRAS (ST. LUCIA / DARK FOREST / TRAJES)</string>
+    <string name="label_dlc_packs">Instalar pacotes DLC do Xbox 360</string>
+    <string name="desc_dlc_packs">Importe pacotes STFS do Xbox 360 (LIVE/PIRS/CON), arquivos .zip ou pastas 454108CF extraídas para Trials of St. Lucia, Dark Forest, trajes, relíquias e pacotes de almas.</string>
+    <string name="dlc_status_none">Nenhum pacote DLC instalado</string>
+    <string name="dlc_status_installed">%1$d DLC instalados: %2$s</string>
+    <string name="dlc_compat_tu2_note">Use seus próprios pacotes e metadados originais. Confira o TU2 para expansões. A disponibilidade depende do conteúdo e da versão do jogo.</string>
+    <string name="dlc_compat_tu2_ready">TU2 detectado. Teste cada item importado no jogo em modo offline. Os recursos online estão indisponíveis.</string>
+    <string name="btn_install_dlc_file">Instalar arquivo(s) DLC (STFS / .zip)…</string>
+    <string name="btn_install_dlc_folder">Instalar pasta de DLC…</string>
+    <string name="btn_manage_dlcs">Gerenciar / Remover DLCs instalados…</string>
+    <string name="dlc_installing_toast">Validando e instalando DLC…</string>
+    <string name="dlc_install_success">Instalados %1$d DLC: %2$s. Reinicie o jogo para carregar.</string>
+    <string name="dlc_install_failed">Falha ao instalar DLC: %1$s</string>
+    <string name="dlc_none_found">Nenhum DLC válido de Dante\'s Inferno (Title ID 454108CF) encontrado.</string>
+    <string name="dlc_manage_dialog_title">DLCs instalados (toque para remover)</string>
+    <string name="dlc_remove_confirm_title">Remover DLC?</string>
+    <string name="dlc_remove_confirm_msg">Remover \"%1$s\" e seus arquivos extraídos?</string>
+    <string name="dlc_remove_btn">Remover</string>
+    <string name="dlc_remove_all_btn">Remover todos</string>
+    <string name="dlc_removed_toast">DLC removido: %1$s</string>
+    <string name="dlc_removed_all_toast">%1$d pacotes DLC removidos</string>
+    <string name="label_low_end_effects">Modo Mali / Efeitos Leves (Partículas e Texturas)</string>
+    <string name="desc_low_end_effects">Somente no renderizador nativo. Reduz algumas partículas e a filtragem de texturas. Texturas grandes processadas pela CPU podem perder detalhes. Reinicie e compare a mesma cena.</string>
+    <string name="low_end_effects_enabled_toast">Modo Mali / Efeitos Leves ativado. Reinicie para economia total de texturas.</string>
+    <string name="low_end_effects_disabled_toast">Efeitos e texturas nativos completos restaurados.</string>
 </resources>

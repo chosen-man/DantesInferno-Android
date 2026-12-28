@@ -32,6 +32,7 @@
     <string name="select_source_iso">💿 Imagen de disco Xbox 360 (.iso)</string>
     <string name="folder_linked_success">Carpeta vinculada: %1$s</string>
     <string name="folder_missing_xex">La carpeta elegida no contiene default.xex</string>
+    <string name="folder_missing_file">Falta el archivo obligatorio %1$s en la carpeta seleccionada.</string>
     <string name="gpu_driver_turnip_short">GPU: Driver Turnip</string>
     <string name="gpu_driver_system_short">GPU: Vulkan del Sistema</string>
     <string name="select_iso_toast">Selecciona la imagen .iso de Dante\'s Inferno (Xbox 360)</string>
@@ -330,4 +331,29 @@
     <string name="desc_native_renderer">Reemplaza la emulación GPU Xenos por el renderizador nativo DiligentCore Vulkan. Si falla al iniciar vuelve automáticamente a Xenos. Requiere reiniciar la app.</string>
     <string name="native_renderer_enabled_toast">Renderizador nativo activado. Reinicia la app para aplicar.</string>
     <string name="native_renderer_disabled_toast">Renderizador Xenos restaurado (por defecto). Reinicia la app para aplicar.</string>
+    <string name="section_dlc_content">DLC Y EXTRAS (SANTA LUCÍA / BOSQUE OSCURO / TRAJES)</string>
+    <string name="label_dlc_packs">Instalar paquetes DLC de Xbox 360</string>
+    <string name="desc_dlc_packs">Importa paquetes STFS de Xbox 360 (LIVE/PIRS/CON), archivos .zip o carpetas 454108CF extraídas para Los Juicios de Santa Lucía, Bosque Oscuro, trajes, reliquias y packs de almas.</string>
+    <string name="dlc_status_none">No hay paquetes DLC instalados</string>
+    <string name="dlc_status_installed">%1$d DLC instalados: %2$s</string>
+    <string name="dlc_compat_tu2_note">Usa tus propios paquetes con los metadatos originales. Para expansiones, comprueba TU2. La disponibilidad depende del contenido y de la versión del juego.</string>
+    <string name="dlc_compat_tu2_ready">TU2 detectado. Comprueba cada elemento importado dentro del juego sin conexión. Las funciones en línea no están disponibles.</string>
+    <string name="btn_install_dlc_file">Instalar archivo(s) DLC (STFS / .zip)…</string>
+    <string name="btn_install_dlc_folder">Instalar carpeta de DLC…</string>
+    <string name="btn_manage_dlcs">Gestionar / Eliminar DLC instalados…</string>
+    <string name="dlc_installing_toast">Validando e instalando DLC…</string>
+    <string name="dlc_install_success">Se instalaron %1$d DLC: %2$s. Reinicia el juego para cargarlos.</string>
+    <string name="dlc_install_failed">Error al instalar DLC: %1$s</string>
+    <string name="dlc_none_found">No se encontraron DLC válidos de Dante\'s Inferno (Title ID 454108CF).</string>
+    <string name="dlc_manage_dialog_title">DLC instalados (toca uno para eliminar)</string>
+    <string name="dlc_remove_confirm_title">¿Eliminar DLC?</string>
+    <string name="dlc_remove_confirm_msg">¿Eliminar \"%1$s\" y sus archivos extraídos?</string>
+    <string name="dlc_remove_btn">Eliminar</string>
+    <string name="dlc_remove_all_btn">Eliminar todos</string>
+    <string name="dlc_removed_toast">DLC eliminado: %1$s</string>
+    <string name="dlc_removed_all_toast">Se eliminaron %1$d paquetes DLC</string>
+    <string name="label_low_end_effects">Modo Mali / Efectos Ligeros (Partículas y Texturas)</string>
+    <string name="desc_low_end_effects">Solo en nativo. Reduce algunas partículas y el filtrado de texturas. Las texturas grandes que procesa la CPU pueden perder detalle. Reinicia y compara la misma escena.</string>
+    <string name="low_end_effects_enabled_toast">Modo Mali / Efectos Ligeros activado. Reinicia para ahorro completo de texturas.</string>
+    <string name="low_end_effects_disabled_toast">Efectos y texturas nativas completos restaurados.</string>
 </resources>

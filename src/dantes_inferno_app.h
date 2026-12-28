@@ -12,12 +12,18 @@
 #include <rex/graphics/command_processor.h>
 #include <rex/graphics/graphics_system.h>
 #include <rex/logging/macros.h>
+#include <rex/system/kernel_state.h>
+#include <rex/system/xam/content_manager.h>
+#include <fmt/format.h>
 
 #include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
+#include <fstream>
+#include <unordered_set>
+#include <vector>
 
 #if defined(__ANDROID__)
 #include <android/log.h>
@@ -168,6 +174,7 @@ void FlushPersistentVkPipelineCache();
 #if defined(__ANDROID__)
 void SetXenosHostRenderingDisabled(bool disabled) noexcept;
 bool IsXenosHostRenderingDisabled() noexcept;
+void InstallAndroidFaultHandler() noexcept;
 
 inline bool IsDirectoryWritable(const std::filesystem::path& dir) noexcept {
   if (dir.empty()) return false;
@@ -536,6 +543,12 @@ class DantesInfernoApp : public rex::ReXApp {
   }
 
   void OnPostSetup() override {
+#if defined(__ANDROID__)
+    // Install AFTER Runtime::Setup()/MMIOHandler so normal GPU write-watches
+    // have 0 ns overhead while unhandled SIGSEGV/SIGILL faults log PC/LR/guest
+    // state and hand off to SIG_DFL instead of hanging forever at 0 FPS.
+    dantes::InstallAndroidFaultHandler();
+#endif
     if (runtime() && runtime()->input_system()) {
       // Single-player title: route virtual touch pad AND any physical Bluetooth/USB/launcher
       // gamepad to signed-in offline gamer profile user 0 (fixes "need to sign in to a gamer
@@ -547,6 +560,8 @@ class DantesInfernoApp : public rex::ReXApp {
       dantes::WriteBootDiagnosticLine("Input: SharedAssignment active (all pads -> user 0)");
 #endif
     }
+
+    AutoInstallDlc();
 
     {
       std::lock_guard<std::mutex> lock(dantes::g_runtime_audio_mutex);
@@ -705,6 +720,202 @@ class DantesInfernoApp : public rex::ReXApp {
   }
 
  private:
+  static bool IsValidDanteDlcStfs(const std::filesystem::path& path) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec)) return false;
+    const auto sz = std::filesystem::file_size(path, ec);
+    if (ec || sz < 0x491u) return false;
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    uint8_t hdr[0x364];
+    if (!f.read(reinterpret_cast<char*>(hdr), sizeof(hdr))) return false;
+    const bool magic_ok =
+        (std::memcmp(hdr, "LIVE", 4) == 0) ||
+        (std::memcmp(hdr, "PIRS", 4) == 0) ||
+        (std::memcmp(hdr, "CON ", 4) == 0);
+    if (!magic_ok) return false;
+    auto be32 = [&](size_t off) -> uint32_t {
+      return (uint32_t(hdr[off]) << 24) | (uint32_t(hdr[off + 1]) << 16) |
+             (uint32_t(hdr[off + 2]) << 8) | uint32_t(hdr[off + 3]);
+    };
+    const uint32_t content_type = be32(0x344);
+    const uint32_t title_id = be32(0x360);
+    return content_type == 0x00000002u && title_id == 0x454108CFu;
+  }
+
+  static size_t MirrorPreExtractedDlc(const std::filesystem::path& src_title_dir,
+                                      const std::filesystem::path& dst_title_dir) {
+    size_t mirrored = 0;
+    std::error_code ec;
+    const auto src_content = src_title_dir / "00000002";
+    const auto src_headers = src_title_dir / "Headers" / "00000002";
+    if (!std::filesystem::is_directory(src_content, ec)) return 0;
+    const auto dst_content = dst_title_dir / "00000002";
+    const auto dst_headers = dst_title_dir / "Headers" / "00000002";
+    std::filesystem::create_directories(dst_content, ec);
+    for (const auto& entry : std::filesystem::directory_iterator(src_content, ec)) {
+      if (ec || !entry.is_directory(ec)) continue;
+      const auto pkg_name = entry.path().filename();
+      const auto target_pkg = dst_content / pkg_name;
+      if (!std::filesystem::exists(target_pkg, ec)) {
+        std::filesystem::copy(entry.path(), target_pkg,
+                              std::filesystem::copy_options::recursive |
+                                  std::filesystem::copy_options::skip_existing,
+                              ec);
+        if (!ec) ++mirrored;
+      }
+      const auto src_hdr = src_headers / (pkg_name.string() + ".header");
+      if (std::filesystem::is_regular_file(src_hdr, ec)) {
+        std::filesystem::create_directories(dst_headers, ec);
+        const auto dst_hdr = dst_headers / (pkg_name.string() + ".header");
+        if (!std::filesystem::exists(dst_hdr, ec)) {
+          std::filesystem::copy_file(src_hdr, dst_hdr,
+                                     std::filesystem::copy_options::skip_existing, ec);
+        }
+      }
+    }
+    return mirrored;
+  }
+
+  void AutoInstallDlc() {
+    if (!runtime() || !runtime()->kernel_state()) return;
+    auto* cm = runtime()->kernel_state()->content_manager();
+    if (!cm) return;
+
+    const auto user_root = runtime()->user_data_root();
+    if (user_root.empty()) return;
+
+    const auto title_ud_dir = user_root / "0000000000000000" / "454108CF";
+    const auto content_ud_dir = title_ud_dir / "00000002";
+    const auto headers_ud_dir = title_ud_dir / "Headers" / "00000002";
+    const auto marker_path = user_root / ".dlc_installed";
+
+    std::unordered_set<std::string> installed_markers;
+    {
+      std::ifstream in(marker_path);
+      std::string line;
+      while (std::getline(in, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+        if (!line.empty()) installed_markers.insert(line);
+      }
+    }
+
+    std::vector<std::filesystem::path> dlc_roots;
+    auto add_dlc_root = [&](const std::filesystem::path& p) {
+      std::error_code ec;
+      if (p.empty() || !std::filesystem::is_directory(p, ec)) return;
+      auto canon = std::filesystem::weakly_canonical(p, ec);
+      const auto& key = ec ? p : canon;
+      for (const auto& existing : dlc_roots) {
+        if (existing == key) return;
+      }
+      dlc_roots.push_back(key);
+    };
+
+#if defined(__ANDROID__)
+    if (const char* cfg_dir = std::getenv("DANTES_CONFIG_DIR"); cfg_dir && *cfg_dir) {
+      add_dlc_root(std::filesystem::path(cfg_dir) / "dlc");
+    }
+    if (const char* internal_dir = std::getenv("DANTES_INTERNAL_FILES_DIR");
+        internal_dir && *internal_dir) {
+      add_dlc_root(std::filesystem::path(internal_dir) / "dlc");
+    }
+#endif
+    if (!game_data_root().empty()) {
+      add_dlc_root(game_data_root() / "dlc");
+      if (game_data_root().has_parent_path()) {
+        add_dlc_root(game_data_root().parent_path() / "dlc");
+      }
+    }
+    if (user_root.has_parent_path()) {
+      add_dlc_root(user_root.parent_path() / "dlc");
+    }
+
+    size_t newly_installed = 0;
+    size_t mirrored = 0;
+    bool marker_dirty = false;
+
+    for (const auto& root : dlc_roots) {
+      std::error_code ec;
+      // 1. Pre-extracted Xenia content trees under <dlc>/0000000000000000/454108CF or <dlc>/454108CF
+      mirrored += MirrorPreExtractedDlc(root / "0000000000000000" / "454108CF", title_ud_dir);
+      mirrored += MirrorPreExtractedDlc(root / "454108CF", title_ud_dir);
+
+      // 2. Standard STFS DLC files anywhere inside <dlc> (skip staging/hidden dirs)
+      for (auto it = std::filesystem::recursive_directory_iterator(
+               root, std::filesystem::directory_options::skip_permission_denied, ec);
+           !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+        if (it.depth() > 5) {
+          it.disable_recursion_pending();
+          continue;
+        }
+        const auto name = it->path().filename().string();
+        if (!name.empty() && name[0] == '.') {
+          if (it->is_directory(ec)) it.disable_recursion_pending();
+          continue;
+        }
+        if (it->is_directory(ec)) {
+          if (name == "Headers" || name == "0000000000000000") {
+            it.disable_recursion_pending();
+          }
+          continue;
+        }
+        if (!IsValidDanteDlcStfs(it->path())) continue;
+
+        const std::string pkg_id = name.substr(0, 42);
+        const bool already_marked = installed_markers.count(pkg_id) > 0;
+        const bool content_present = std::filesystem::is_directory(content_ud_dir / pkg_id, ec);
+        const bool header_present =
+            std::filesystem::is_regular_file(headers_ud_dir / (pkg_id + ".header"), ec);
+        if (already_marked && content_present && header_present) {
+          continue;
+        }
+
+        const auto res = cm->InstallContent(it->path());
+        if (res == 0u) {
+          ++newly_installed;
+          installed_markers.insert(pkg_id);
+          marker_dirty = true;
+          REXLOG_INFO("DLC: installed STFS package '{}'", pkg_id);
+        } else {
+          REXLOG_WARN("DLC: InstallContent('{}') returned 0x{:08X}", name, uint32_t(res));
+        }
+      }
+    }
+
+    if (marker_dirty) {
+      std::error_code ec;
+      std::filesystem::create_directories(user_root, ec);
+      std::ofstream out(marker_path, std::ios::trunc);
+      if (out) {
+        for (const auto& m : installed_markers) {
+          out << m << "\n";
+        }
+      }
+    }
+
+    // The content manager owns package metadata. Only report incomplete imports.
+    size_t packages = 0, missing_headers = 0;
+    std::error_code scan_error;
+    for (auto it = std::filesystem::directory_iterator(content_ud_dir, scan_error);
+         !scan_error && it != std::filesystem::directory_iterator(); it.increment(scan_error)) {
+      std::error_code ec;
+      if (!it->is_directory(ec)) continue;
+      ++packages;
+      auto header = headers_ud_dir / (it->path().filename().string() + ".header");
+      if (!std::filesystem::is_regular_file(header, ec)) ++missing_headers;
+    }
+    if (packages || newly_installed || mirrored) {
+      REXLOG_INFO("DLC: installed={} mirrored={} folders={} missing_headers={}",
+                  newly_installed, mirrored, packages, missing_headers);
+#if defined(__ANDROID__)
+      dantes::WriteBootDiagnosticLine(
+          fmt::format("DLC: installed={} mirrored={} folders={} missing_headers={}",
+                      newly_installed, mirrored, packages, missing_headers));
+#endif
+    }
+  }
+
   std::unique_ptr<FpsOverlayDialog> fps_overlay_;
   std::unique_ptr<TouchOverlayDialog> touch_overlay_;
 #if defined(DANTESINFERNO_NATIVE_RENDERER)

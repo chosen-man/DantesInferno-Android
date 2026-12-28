@@ -28,6 +28,7 @@
 #endif
 #include "dantes_inferno_app.h"
 #include "dantes_driver.h"
+#include "boot_guard.h"
 
 #if defined(__ANDROID__)
 #include <android/log.h>
@@ -58,6 +59,7 @@ void PollAudioDiagnostics() noexcept;
 void LogVulkanStageProfile(uint64_t window_frames, int64_t window_ms) noexcept;
 bool PresentationActive() noexcept;
 uint64_t PresentedFrames() noexcept;
+std::string BootCounters();
 uint32_t SurfaceErrors() noexcept;
 uint64_t CompiledPipelines() noexcept;
 void SetXenosHostRenderingDisabled(bool disabled) noexcept;
@@ -94,6 +96,7 @@ int rex::ui::SDLWindowedAppContext::RunMainMessageLoop() {
   dantes::SetSdlUiThreadId(gettid());
   SDL_AddEventWatch(&AndroidSurfaceLifecycleEventWatch, nullptr);
   dantes::timing::PaintWatch watch;
+  dantes::boot::Progress progress;
   int64_t next_check_ms = 0, stats_ms = 0;
   uint64_t last_frames = 0, last_presents = 0, last_pipelines = 0;
   uint32_t last_errors = 0;
@@ -128,6 +131,14 @@ int rex::ui::SDLWindowedAppContext::RunMainMessageLoop() {
                           (xenos_bypass || dantes::PresentationActive());
       const auto frames = g_guest_frame_count.load(std::memory_order_relaxed);
       const auto presents = dantes::PresentedFrames();
+      if (const char* event = progress.check(now_ms, foreground, frames, presents)) {
+        dantes::WriteBootDiagnosticLine(std::string("Frame check ") + event +
+            " ms=" + std::to_string(now_ms - progress.start_ms) +
+            " guest=" + std::to_string(frames) + " present=" + std::to_string(presents) +
+            " errors=" + std::to_string(dantes::SurfaceErrors()) +
+            " pipelines=" + std::to_string(dantes::CompiledPipelines()) +
+            " custom=" + std::to_string(dantes::driver::IsTurnipActive()) + " " + dantes::BootCounters());
+      }
       if (!xenos_bypass && watch.check(now_ms, frames, presents, active)) {
         // The SDK sets paint_pending_ before posting to SDL. If that event
         // disappears, RequestPaint alone can never enqueue a replacement.
@@ -186,6 +197,7 @@ struct GraphicsConfig {
   double ultrawide_aspect = 0.0; // 0.0 = 16:9 letterboxed, >0 = fullscreen Hor+ aspect
   bool fifo_relaxed = true;
   bool use_native_renderer = false;
+  bool low_end_effects = false;
   std::string guest_resolution = "720p";
   bool extended_configured = false;
   bool configured = false;
@@ -320,6 +332,7 @@ void ApplyGraphicsConfig() {
     if (g_graphics_config.user_language > 0) {
       rex::cvar::SetFlagByName("user_language", std::to_string(g_graphics_config.user_language));
     }
+    // Keep the base game's default independent of optional package imports.
     rex::cvar::SetFlagByName("license_mask", "1");
 
     // Disable Xbox 360 CRT 10% safe-area black margin around all 4 edges (SDK default is 90).
@@ -353,6 +366,8 @@ void ApplyGraphicsConfig() {
     // surface (720p / 1080p / Native via setFixedSize) blits edge-to-edge with zero distortion.
     rex::cvar::SetFlagByName("dante_resolution", "");
     rex::cvar::SetFlagByName("dante_resolution_scale", "1");
+    rex::cvar::SetFlagByName("dante_low_end_effects",
+                             g_graphics_config.low_end_effects ? "true" : "false");
   } else {
     rex::cvar::SetFlagByName("renderer", "xenos");
   }
@@ -834,6 +849,16 @@ Java_com_dantesinferno_game_MainActivity_nativeSetNativeRenderer(
   g_graphics_config.use_native_renderer = (enabled == JNI_TRUE);
   MAIN_LOGI("JNI: nativeSetNativeRenderer -> %s",
             g_graphics_config.use_native_renderer ? "dante (DiligentCore/Vulkan)" : "xenos");
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dantesinferno_game_MainActivity_nativeSetLowEndEffects(
+    JNIEnv* /* env */, jclass /* clazz */, jboolean enabled) {
+  g_graphics_config.low_end_effects = (enabled == JNI_TRUE);
+  rex::cvar::SetFlagByName("dante_low_end_effects",
+                           g_graphics_config.low_end_effects ? "true" : "false");
+  MAIN_LOGI("JNI: nativeSetLowEndEffects -> %s",
+            g_graphics_config.low_end_effects ? "true" : "false");
 }
 
 extern "C" JNIEXPORT void JNICALL

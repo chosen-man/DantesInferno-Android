@@ -14,10 +14,10 @@
 
 <p align="center">
   <a href="https://github.com/moralesrenzo31-dot/DantesInferno-Android/releases/latest">
-    <img src="https://img.shields.io/badge/⬇️_Descargar_Último_APK-v1.0.29_(ARM64)-B92C20?style=for-the-badge" alt="Descargar APK" />
+    <img src="https://img.shields.io/badge/⬇️_Descargar_Último_APK-v1.0.30_(ARM64)-B92C20?style=for-the-badge" alt="Descargar APK" />
   </a>
-  <a href="https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/1">
-    <img src="https://img.shields.io/badge/🧪_Reportar_Tus_FPS-Issue_%231-D4A762?style=for-the-badge" alt="Reportar FPS" />
+  <a href="https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/new/choose">
+    <img src="https://img.shields.io/badge/🧪_Reportar_Tus_FPS-GitHub-D4A762?style=for-the-badge" alt="Reportar FPS" />
   </a>
   <a href="https://github.com/moralesrenzo31-dot/DantesInferno-Android/discussions">
     <img src="https://img.shields.io/badge/💬_Comunidad_y_Pruebas-Unirse-2F6F4E?style=for-the-badge" alt="Comunidad" />
@@ -64,6 +64,12 @@ A diferencia de los emuladores tradicionales o JIT, la recompilación estática 
 
 ---
 
+## ✨ Novedades de la 1.0.30
+
+El renderizador nativo convierte bloques de textura contiguos en una sola operación y reutiliza hasta 4 MiB cuando la CPU descodifica texturas BC. Ambos modos reducen las esperas al leer recursos. Se añadieron mejoras de arranque para TU2, aislamiento automático de cachés GPU al actualizar el APK o Android (sin tocar partidas, DLC ni ajustes), recuperación tras inicios interrumpidos y gestor local de DLC (trajes Base 1.0 verificados en POCO F5 Pro en Estatuas de Beatrice; expansiones TU2 requieren TU2 y solo funcionan sin conexión). **Fallo conocido ([#6](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/6)):** el humo blanco/pantalla de menú atascada al cargar partida aún persiste de forma intermitente; pulsar `START` y volver atrás lo limpia de forma temporal mientras seguimos investigando la causa raíz.
+
+---
+
 ## ✨ Novedades de `v1.0.29`
 
 ### ⚡ Renderizador Nativo Vulkan (DiligentCore) y Estabilidad de Fotogramas
@@ -102,16 +108,11 @@ Cambia en **1 toque** desde el launcher:
 
 ---
 
-## 📱 Requisitos del Sistema
+## 📱 Requisitos y configuración inicial
 
-| Requisito | Mínimo | Recomendado |
-|---|---|---|
-| **Sistema** | Android 8.0 (API 26) | Android 12–15 (API 31+, soporte ADPF) |
-| **Arquitectura** | ARM 64-bit (`arm64-v8a`) | ARMv8.2-A / ARMv9 (núcleos Big + Prime) |
-| **Procesador** | Snapdragon 865 / 870 / Dimensity 8100 | Snapdragon 8+ Gen 1 / 8 Gen 2 / 8 Gen 3 / 8 Elite |
-| **GPU** | Vulkan 1.1+ (Adreno 6xx / Mali / Xclipse) | Adreno 7xx / 8xx (Vulkan del sistema o Turnip) |
-| **RAM** | 6 GB | 8 GB o superior |
-| **Almacenamiento** | ~8 GB libres para tu copia del juego | UFS 3.0+ interno |
+Android 8.0 o superior (API 26), ARM de 64 bits, pantalla táctil y Vulkan 1.1 o superior. Reserva unos 8 GB para el juego y espacio adicional para la caché y la extracción. Recomendamos 8 GB de RAM o más. Cumplir estos requisitos por sí solo no garantiza una tasa de FPS.
+
+Empieza a 720p con Vulkan del sistema. En equipos modestos prueba 540p. Sube a 1080p si una zona exigente va bien. En Mali, prueba Efectos ligeros en nativo y reinicia para comparar. En Adreno puedes comparar por separado un controlador Turnip compatible.
 
 ---
 
@@ -121,28 +122,19 @@ Cambia en **1 toque** desde el launcher:
 2. **Instala el APK** en tu Android ARM64 y concede permiso de almacenamiento cuando se solicite.
 3. **Consigue y carga tu propia copia legal** de *Dante's Inferno (Xbox 360)* aparte:
    - Selecciona tu archivo `.iso` directamente desde el launcher (montaje instantáneo sin duplicar / extractor integrado), **o**
-   - Copia tu carpeta extraída del juego (con `default.xex` y `bigfile0.viv`) en `/sdcard/DantesInferno/game`.
+   - Copia tu carpeta extraída del juego (con `default.xex`, `bigfile0.viv` y `bigfile1.viv`) en `/sdcard/DantesInferno/game`.
 4. **Elige tu perfil** (`Equilibrado · 720p` o `Calidad · 1080p`) en el launcher y pulsa **INICIAR JUEGO**.
 5. **Controles**: HUD táctil personalizable (`Pausa → Editar HUD`), cámara táctil en la mitad derecha y soporte completo de mandos Bluetooth/USB.
 
 ---
 
-## 💬 Comunidad y Dispositivos Probados
+## 💬 Pruebas de la comunidad
 
-¡Buscamos testers en **Snapdragon, Dimensity (Mali), Exynos (Xclipse) y consolas Android** (Odin 2, Retroid Pocket 5, tablets, etc.)!
+En versiones anteriores un usuario con Helio G99 comunicó unos 7 FPS y otro con Pova 7 Ultra informó de 60 FPS. En el Edge 60 Fusion, los 30 FPS en combate cayeron a 7–8 en algunas cinemáticas. Hubo fallos de arranque en el POCO X7 Pro y el X3 Pro. Faltan pruebas de la 1.0.30 en estos equipos.
 
-| Dispositivo | SoC / GPU | Driver | Perfil | Estado | Notas |
-|---|---|---|---|---|---|
-| **POCO F5 Pro** | Snapdragon 8+ Gen 1 / Adreno 730 | System Vulkan y Turnip | 720p / 1080p | ✅ Jugable | Equipo base de desarrollo (Android 15 HyperOS, 120 Hz) |
-| **Snapdragon 8 Gen 2 / 3 / Elite** | Adreno 740 / 750 / 830 | System / Turnip | 720p / 1080p | 🧪 Se buscan pruebas | Comparte tus FPS en Issues o Discussions |
-| **Snapdragon 865 / 870 / 7+ Gen 2** | Adreno 650 / 725 | System / Turnip | Equilibrado · 720p | 🧪 Se buscan pruebas | Comparte tus FPS en Issues o Discussions |
-| **MediaTek Dimensity / Exynos / Tensor** | Mali / Immortalis / Xclipse | System Vulkan | Equilibrado · 720p | 🧪 Se buscan pruebas | Ayúdanos a validar GPUs fuera de Adreno |
+[Ver dispositivos, configuraciones y reportes](../COMPATIBILITY.md) · [Compartir resultados](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/new/choose)
 
-Si lo pruebas en tu dispositivo, abre un **[Issue de Feedback](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/new?template=feedback_report.md)** o comenta en **[Discussions](https://github.com/moralesrenzo31-dot/DantesInferno-Android/discussions)** indicando:
-- **Modelo de teléfono y SoC** (ej. POCO F5 Pro / Snapdragon 8+ Gen 1)
-- **Versión de Android** y driver GPU (**Vulkan del sistema** o **Turnip**)
-- **Perfil probado** (`Equilibrado · 720p` o `Calidad · 1080p`)
-- **FPS promedio, tirones, audio, comodidad del HUD o errores**
+Indica modelo, Android, controlador, Base o TU2, renderizador, resolución, límite de FPS y escena. Compara la primera carga con la segunda.
 
 ---
 

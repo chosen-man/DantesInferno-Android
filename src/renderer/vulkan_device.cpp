@@ -59,6 +59,7 @@ struct VulkanDevice::Impl {
   Diligent::IPipelineState* blit_pipeline = nullptr;
   Diligent::IShaderResourceBinding* blit_srb = nullptr;
   Diligent::ISampler* blit_sampler = nullptr;
+  std::string cache_identity;
   uint32_t max_storage_buffer_range = UINT32_MAX;
   uint32_t max_per_stage_storage_buffers = 4;
   bool surface_suspended = false;
@@ -297,6 +298,13 @@ bool VulkanDevice::Initialize(void* hwnd, uint32_t width, uint32_t height) {
       if (phys != VK_NULL_HANDLE) {
         VkPhysicalDeviceProperties props{};
         vkGetPhysicalDeviceProperties(phys, &props);
+        constexpr char hex[] = "0123456789abcdef";
+        impl_->cache_identity = std::to_string(props.vendorID) + "_" +
+            std::to_string(props.deviceID) + "_" + std::to_string(props.driverVersion) + "_";
+        for (uint8_t byte : props.pipelineCacheUUID) {
+          impl_->cache_identity += hex[byte >> 4];
+          impl_->cache_identity += hex[byte & 15];
+        }
         if (props.limits.maxStorageBufferRange > 0) {
           impl_->max_storage_buffer_range = props.limits.maxStorageBufferRange;
         }
@@ -652,6 +660,7 @@ void VulkanDevice::SetBeforePresent(
 
 Diligent::IRenderDevice* VulkanDevice::RenderDevice() const { return impl_->device; }
 Diligent::IDeviceContext* VulkanDevice::Context() const { return impl_->context; }
+std::string VulkanDevice::CacheIdentity() const { return impl_->cache_identity; }
 uint32_t VulkanDevice::MaxStorageBufferRange() const { return impl_->max_storage_buffer_range; }
 uint32_t VulkanDevice::MaxPerStageStorageBuffers() const {
   return impl_->max_per_stage_storage_buffers;

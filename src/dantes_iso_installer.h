@@ -29,6 +29,7 @@ std::filesystem::path FindDefaultXex(const std::filesystem::path& game_root);
 
 // Compact startup diagnostic log (< 4 KB, written only at boot milestones, zero runtime cost)
 // and last fatal boot error surfaced to Android UI if initialization fails.
+bool CheckBootArchives(const std::filesystem::path& root, std::string& error);
 void ResetBootDiagnostics();
 void WriteBootDiagnosticLine(const std::string& line);
 void SetLastBootError(const std::string& error);

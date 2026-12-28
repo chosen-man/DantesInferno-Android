@@ -383,6 +383,56 @@ bool IsGameDataInstalled(const std::filesystem::path& game_root) {
   return !FindDefaultXex(game_root).empty();
 }
 
+// The executable alone is insufficient. A partial ISO extraction or inaccessible
+// SAF folder can otherwise reach the guest's first movie with no readable data.
+// Check the actual streams including a seek beyond 2 GiB, never hash an entire
+// archive or require original offsets/sizes from a translated release.
+bool CheckBootArchives(const std::filesystem::path& root, std::string& error) {
+  for (const char* name : {"bigfile0.viv", "bigfile1.viv"}) {
+    std::error_code ec;
+    auto path = root / name;
+    if (!std::filesystem::is_regular_file(path, ec)) {
+      ec.clear();
+      auto end = std::filesystem::directory_iterator();
+      for (auto it = std::filesystem::directory_iterator(root, ec); !ec && it != end;
+           it.increment(ec)) {
+        if (EqualsIgnoreCase(it->path().filename().string(), name)) {
+          path = it->path();
+          break;
+        }
+      }
+    }
+    const auto bytes = std::filesystem::file_size(path, ec);
+    std::ifstream in(path, std::ios::binary);
+    unsigned char header[16]{};
+    if (ec || bytes < sizeof(header) || !in.read(reinterpret_cast<char*>(header), sizeof(header)) ||
+        !in.seekg(-1, std::ios::end) || in.get() == std::char_traits<char>::eof()) {
+      error = std::string("Missing or unreadable ") + name +
+              ". Select the complete game folder containing default.xex and both .viv files.";
+      return false;
+    }
+    std::string message = std::string("Archive ") + name + " bytes=" + std::to_string(bytes);
+    if (std::memcmp(header, "BIGH", 4) == 0) {
+      const auto big = [&](int i) {
+        return uint32_t(header[i]) << 24 | uint32_t(header[i + 1]) << 16 |
+               uint32_t(header[i + 2]) << 8 | header[i + 3];
+      };
+      const uint32_t declared = uint32_t(header[7]) << 24 | uint32_t(header[6]) << 16 |
+                                uint32_t(header[5]) << 8 | header[4];
+      const uint32_t table = big(12);
+      if (table > bytes || table < 16) {
+        error = std::string("Incomplete BIGH index in ") + name + ". Check the game data.";
+        return false;
+      }
+      // Repacked archives can retain a stale declared length. Use it as a hint only.
+      if (declared != bytes) message += " declared=" + std::to_string(declared);
+    }
+    WriteBootDiagnosticLine(message);
+  }
+  return true;
+}
+
+
 static std::filesystem::path BootErrorPath() {
   return BootDiagPath().parent_path() / "boot_error.txt";
 }

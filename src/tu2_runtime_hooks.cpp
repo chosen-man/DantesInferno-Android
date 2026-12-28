@@ -7,11 +7,13 @@
 //   - Aligned 128-byte fast memmove
 
 #include "guest_memory.h"
+#include "dantes_iso_installer.h"
 
 #include <rex/hook.h>
 #include <rex/logging/macros.h>
 #include <rex/memory/utils.h>
 #include <rex/ppc/context.h>
+#include <rex/ppc/func.h>
 #include <rex/system/kernel_state.h>
 #include <rex/system/xmemory.h>
 
@@ -28,13 +30,15 @@ inline bool InOneRegion(uint32_t address, uint32_t size) noexcept {
   return end <= 0x100000000ull && (address >= 0xE0000000u) == (end - 1 >= 0xE0000000u);
 }
 
-inline bool GuestRangeReadable(uint32_t address, uint32_t size) noexcept {
-  if (!size || address + size < address) return false;
+inline bool GuestRangeReadable(uint32_t address, uint32_t size, bool write = false) noexcept {
+  if (!address || !size || size - 1u > UINT32_MAX - address) return false;
   auto* mem = rex::system::kernel_memory();
   if (!mem) return false;
   auto* heap = mem->LookupHeap(address);
   if (!heap) return false;
   auto access = heap->QueryRangeAccess(address, address + size - 1u);
+  if (write) return access == rex::memory::PageAccess::kReadWrite ||
+                    access == rex::memory::PageAccess::kExecuteReadWrite;
   return (static_cast<uint32_t>(access) &
           static_cast<uint32_t>(rex::memory::PageAccess::kReadOnly)) != 0;
 }
@@ -46,6 +50,14 @@ void LogAssetSkipped(const char* what, uint32_t address, uint32_t lr) {
     REXLOG_WARN("ASSET(TU2): skipped package with unreadable {} {:08X} (lr {:08X}, {} so far)",
                 what, address, lr, n);
   }
+#if defined(__ANDROID__)
+  if (n == 1u) {
+    char buf[160];
+    std::snprintf(buf, sizeof(buf), "ASSET(TU2): first skipped %s addr=0x%08X lr=0x%08X",
+                  what ? what : "?", address, lr);
+    dantes::WriteBootDiagnosticLine(buf);
+  }
+#endif
 }
 
 constexpr uint32_t kAnimLayerAnimation = 20;
@@ -60,8 +72,9 @@ constexpr int kAnimMaxNodes = 4096;
 
 bool WalkAnimNodeSafe(const uint8_t* base, uint32_t node, int depth, int& visited,
                       uint32_t& failed_node, bool& unreadable) noexcept {
-  if (depth > kAnimMaxDepth || ++visited > kAnimMaxNodes) return true;
   failed_node = node;
+  if (depth > kAnimMaxDepth) return false;
+  if (++visited > kAnimMaxNodes) return true;
   if (!GuestRangeReadable(node, kAnimNodeChildren)) {
     unreadable = true;
     return false;
@@ -76,7 +89,7 @@ bool WalkAnimNodeSafe(const uint8_t* base, uint32_t node, int depth, int& visite
       return false;
     }
   }
-  if (count > 256u) return false;
+  if (count && node > UINT32_MAX - kAnimNodeChildren) return false;
   if (count && !GuestRangeReadable(node + kAnimNodeChildren, count * 4u)) {
     unreadable = true;
     return false;
@@ -99,6 +112,7 @@ void CheckAnimLayerSafe(uint8_t* base, uint32_t layer, const char* where) noexce
   uint32_t failed_node = root;
   bool unreadable = false;
   if (WalkAnimNodeSafe(base, root, 0, visited, failed_node, unreadable)) return;
+  if (!GuestRangeReadable(layer + kAnimLayerRoot, 4u, true)) return;
   guest::Store32(base, layer + kAnimLayerRoot, 0);
   static std::atomic<int> warnings{0};
   if (warnings.fetch_add(1, std::memory_order_relaxed) < 32) {
@@ -174,7 +188,19 @@ REX_HOOK_RAW(sub_825BA100) {
   ctx.r3.u64 = 0;
   if (!GuestRangeReadable(manager, 20u) || guest::Load16(base, manager + 18u) == 0) return;
 
+  // Brent cycle detection without a second guest-memory traversal or a heap
+  // allocation. A broken list in a repacked resource must not hang the guest.
+  uint32_t checkpoint = 0, span = 1, distance = 0;
   for (uint32_t node = guest::Load32(base, manager + 8u); node;) {
+    if (node == checkpoint || span > 65536u) {
+      LogAssetSkipped("cyclic or oversized list", node, lr);
+      return;
+    }
+    if (++distance == span) {
+      checkpoint = node;
+      span *= 2;
+      distance = 0;
+    }
     if (!GuestRangeReadable(node, 16u)) {
       LogAssetSkipped("list node", node, lr);
       return;
@@ -192,11 +218,22 @@ REX_HOOK_RAW(sub_825BA100) {
           for (uint32_t i = 0; i < count; ++i, entry += 24u) {
             if (guest::Load32(base, entry + 20u) != key) continue;
             const uint32_t index = guest::Load32(base, entry + 4u);
-            const uint32_t slot = package + (index + 20u) * 4u;
+            const uint64_t location = uint64_t(package) + (uint64_t(index) + 20u) * 4u;
+            if (location > UINT32_MAX || !GuestRangeReadable(uint32_t(location), 4u)) {
+              LogAssetSkipped("invalid slot", package, lr);
+              break;
+            }
+            if (!GuestRangeReadable(ctx.r7.u32, 4u, true) ||
+                !GuestRangeReadable(ctx.r6.u32, 4u, true) ||
+                !GuestRangeReadable(ctx.r5.u32, 1u, true)) {
+              LogAssetSkipped("invalid result destination", node, lr);
+              return;
+            }
+            const uint32_t slot = uint32_t(location);
             guest::Store32(base, ctx.r7.u32, node);
             guest::Store32(base, ctx.r6.u32, index);
             guest::Store8(base, ctx.r5.u32, uint8_t(guest::Load32(base, package + 4u)));
-            const uint32_t result = GuestRangeReadable(slot, 4u) ? guest::Load32(base, slot) : 0u;
+            const uint32_t result = guest::Load32(base, slot);
             ctx.r3.u64 = result;
             if (result) return;
             break;
@@ -211,7 +248,8 @@ REX_HOOK_RAW(sub_825BA100) {
 // Movie torn-down vtable guard (upstream hells-gate-recomp movie_hooks.cpp)
 REX_EXTERN(__imp__sub_82836AD0);
 REX_HOOK_RAW(sub_82836AD0) {
-  if (!GuestRangeReadable(ctx.r3.u32 + 68u, 4u)) return;
+  if (!ctx.r3.u32 || ctx.r3.u32 > UINT32_MAX - 68u ||
+      !GuestRangeReadable(ctx.r3.u32 + 68u, 4u)) return;
   const uint32_t object = guest::Load32(base, ctx.r3.u32 + 68u);
   if (object == 0 || (GuestRangeReadable(object, 4u) && guest::Load32(base, object) != 0)) {
     __imp__sub_82836AD0(ctx, base);
@@ -236,6 +274,14 @@ REX_EXTERN(__imp__sub_824EEC78);
 REX_HOOK_RAW(sub_824EEC78) {
   CheckAnimLayerSafe(base, ctx.r3.u32, "set animation");
   __imp__sub_824EEC78(ctx, base);
+}
+
+// TU2 0xD70000. Verified by regenerating the missing 0x8282E978 entry in
+// isolation. E980 subtracts 8 from r3 and E978 adds 8 back, then tail-calls
+// 8282D2E8. The adjustments cancel modulo 2^64. Preserve r3 and LR exactly.
+REX_EXTERN(sub_8282D2E8);
+REX_HOOK_RAW(sub_8282E980) {
+  sub_8282D2E8(ctx, base);
 }
 
 // GPU fence polling spin helper (TU2 0x827D5650)

@@ -51,6 +51,7 @@ public class GameConfigManager {
     public static final String PREF_ASYNC_SHADERS = "async_shaders_enabled";
     public static final String PREF_PIPELINE_THREADS_IDX = "pipeline_threads_idx";
     public static final String PREF_NATIVE_RENDERER = "native_renderer_enabled";
+    public static final String PREF_LOW_END_EFFECTS = "low_end_effects_enabled";
 
     // Virtual Controller preferences
     public static final String PREF_SHOW_VIRTUAL_CONTROLLER = "show_virtual_controller";
@@ -89,13 +90,15 @@ public class GameConfigManager {
         return null;
     }
 
+    public static String findMissingGameFile(File dir) {
+        return BootPolicy.findMissingGameFile(dir);
+    }
+
     public static File getGameDir(Context context) {
         SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
         String custom = prefs.getString(PREF_CUSTOM_GAME_PATH, null);
-        if (custom != null && !custom.isEmpty()) {
-            File f = new File(custom);
-            if (findDefaultXexInDir(f) != null) return f;
-        }
+        File customDir = (custom != null && !custom.isEmpty()) ? new File(custom) : null;
+        if (customDir != null && findMissingGameFile(customDir) == null) return customDir;
 
         File[] candidates = new File[] {
             new File("/sdcard/DantesInferno/game"),
@@ -108,6 +111,14 @@ public class GameConfigManager {
         };
 
         for (File dir : candidates) {
+            if (findMissingGameFile(dir) == null) {
+                return dir;
+            }
+        }
+
+        if (customDir != null && findDefaultXexInDir(customDir) != null) return customDir;
+
+        for (File dir : candidates) {
             if (findDefaultXexInDir(dir) != null) {
                 return dir;
             }
@@ -118,6 +129,22 @@ public class GameConfigManager {
 
     public static File getCacheDir(Context context) {
         return new File(getStorageDir(context), "cache");
+    }
+
+    public static File getDlcDir(Context context) {
+        return DlcManager.getDlcRoot(getStorageDir(context));
+    }
+
+    public static File getUserDataDir(Context context) {
+        File gameDir = getGameDir(context);
+        if (gameDir != null) {
+            File base = "game".equals(gameDir.getName()) ? gameDir.getParentFile() : gameDir;
+            if (base != null) {
+                File primary = new File(base, "user_data");
+                if (primary.isDirectory()) return primary;
+            }
+        }
+        return new File(getStorageDir(context), "user_data");
     }
 
     public static long getCacheSizeBytes(Context context) {
@@ -230,7 +257,7 @@ public class GameConfigManager {
     }
 
     public static boolean isGameInstalled(Context context) {
-        return findDefaultXexInDir(getGameDir(context)) != null;
+        return findMissingGameFile(getGameDir(context)) == null;
     }
 
     public static File getCustomDriverDir(Context context) {
@@ -256,6 +283,7 @@ public class GameConfigManager {
 
     public static void ensureDriverPreferencesMigrated(Context context) {
         SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        boolean refreshConfig = !prefs.getBoolean("content_config_v30", false);
         if (!prefs.getBoolean(PREF_DRIVER_MIGRATED_V2, false)) {
             if (!prefs.contains(PREF_USE_TURNIP)) {
                 prefs.edit().putBoolean(PREF_USE_TURNIP, false).apply();
@@ -275,10 +303,10 @@ public class GameConfigManager {
             // and enable KGSL anti-downclock boost when Turnip is active (unless Cool mode is chosen).
             prefs.edit()
                  .putInt(PREF_PRESENT_EFFECT_IDX, 0)
-                 .putBoolean(PREF_TURBO, useTurnip && currentProfile != 3)
+                 .putBoolean(PREF_TURBO, BootPolicy.allowAdrenoTurbo(useTurnip && currentProfile != 3, getDriverName(context), isMediaTek()))
                  .putBoolean(PREF_PERF_MIGRATED_V2, true)
                  .apply();
-            saveTomlConfig(context);
+            refreshConfig = true;
         }
         if (!prefs.getBoolean(PREF_PERF_MIGRATED_V3, false)) {
             // Pass 6 thermal & frame-pacing migration:
@@ -291,7 +319,7 @@ public class GameConfigManager {
                  .putBoolean(PREF_TURBO, false)
                  .putBoolean(PREF_PERF_MIGRATED_V3, true)
                  .apply();
-            saveTomlConfig(context);
+            refreshConfig = true;
         }
         if (!prefs.getBoolean(PREF_PERF_MIGRATED_V4, false)) {
             // Pass 7 Vulkan/pipeline migration: switch to 2 background pipeline creation threads
@@ -301,7 +329,7 @@ public class GameConfigManager {
                  .putInt(PREF_PIPELINE_THREADS_IDX, 1)  // 1 = 2 background threads
                  .putBoolean(PREF_PERF_MIGRATED_V4, true)
                  .apply();
-            saveTomlConfig(context);
+            refreshConfig = true;
         }
         if (!prefs.getBoolean(PREF_PERF_MIGRATED_V5, false)) {
             prefs.edit()
@@ -312,7 +340,7 @@ public class GameConfigManager {
                  .putBoolean(PREF_TURBO, false)
                  .putBoolean(PREF_PERF_MIGRATED_V5, true)
                  .apply();
-            saveTomlConfig(context);
+            refreshConfig = true;
         }
         if (!prefs.getBoolean(PREF_PERF_MIGRATED_V6, false)) {
             // Pass 10 curated 2-profile migration (Mid-High Balanced 720p & Flagship Quality 1080p):
@@ -335,7 +363,7 @@ public class GameConfigManager {
                  .putBoolean("battery_guard", false)
                  .putBoolean(PREF_PERF_MIGRATED_V6, true)
                  .apply();
-            saveTomlConfig(context);
+            refreshConfig = true;
         }
         if (!prefs.getBoolean(PREF_PERF_MIGRATED_V7, false)) {
             // Pass 11 deep GPU/SharedMemory + etched-sigil HUD layout migration:
@@ -343,7 +371,7 @@ public class GameConfigManager {
             // vulkan_submit_on_primary_buffer_end=false, and reset stale sticker-HUD offsets.
             resetAllHudTransforms(context);
             prefs.edit().putBoolean(PREF_PERF_MIGRATED_V7, true).apply();
-            saveTomlConfig(context);
+            refreshConfig = true;
         }
         if (!prefs.getBoolean(PREF_PERF_MIGRATED_V8, false)) {
             // Pass 12 Turnip/Fullscreen/Frametime migration (v1.0.25):
@@ -357,27 +385,30 @@ public class GameConfigManager {
             prefs.edit()
                  .putInt(PREF_ASPECT_RATIO_IDX, 0)
                  .putInt(PREF_RES_SCALE_IDX, 0)
-                 .putBoolean(PREF_TURBO, useTurnip)
+                 .putBoolean(PREF_TURBO, BootPolicy.allowAdrenoTurbo(useTurnip, getDriverName(context), isMediaTek()))
                  .putBoolean(PREF_PERF_MIGRATED_V8, true)
                  .apply();
-            saveTomlConfig(context);
+            refreshConfig = true;
         }
         if (!prefs.getBoolean(PREF_PERF_MIGRATED_V9, false)) {
             // Pass 13 (v1.0.29): regenerate dantes_inferno.toml with gpu_allow_invalid_fetch_constants=true
             // and ensure KGSL GPU Turbo stays active for Turnip users (e.g. POCO F5 / Adreno 725).
             boolean useTurnip = prefs.getBoolean(PREF_USE_TURNIP, false);
             prefs.edit()
-                 .putBoolean(PREF_TURBO, useTurnip)
+                 .putBoolean(PREF_TURBO, BootPolicy.allowAdrenoTurbo(useTurnip, getDriverName(context), isMediaTek()))
                  .putBoolean(PREF_PERF_MIGRATED_V9, true)
                  .apply();
-            saveTomlConfig(context);
+            refreshConfig = true;
         }
         if (!prefs.getBoolean(PREF_PERF_MIGRATED_V10, false)) {
             // Pass 14 (v1.0.29): regenerate dantes_inferno.toml with vulkan_require_geometry_shader=false
             // and vulkan_require_fill_mode_non_solid=false (fixes Mali-G57 / Helio G99 crash on Play).
             prefs.edit().putBoolean(PREF_PERF_MIGRATED_V10, true).apply();
-            saveTomlConfig(context);
+            refreshConfig = true;
         }
+        // Only the final snapshot is consumed. Keep the migration pending
+        // if the destination is unavailable until storage access is granted.
+        if (refreshConfig) saveTomlConfig(context);
     }
 
     public static boolean checkAndRecoverTurnipCrash(Context context) {
@@ -425,12 +456,23 @@ public class GameConfigManager {
                .apply();
     }
 
+    static boolean isMediaTek() {
+        String hardware = String.valueOf(android.os.Build.HARDWARE).toLowerCase(java.util.Locale.ROOT);
+        String board = String.valueOf(android.os.Build.BOARD).toLowerCase(java.util.Locale.ROOT);
+        String soc = android.os.Build.VERSION.SDK_INT >= 31
+                ? String.valueOf(android.os.Build.SOC_MODEL).toLowerCase(java.util.Locale.ROOT) : "";
+        return hardware.startsWith("mt6") || board.startsWith("mt6") || soc.startsWith("mt6")
+                || soc.contains("dimensity") || soc.contains("mediatek");
+    }
+
     public static boolean isAdreno6xxHardware() {
         String hardware = android.os.Build.HARDWARE != null ? android.os.Build.HARDWARE.toLowerCase() : "";
         String board = android.os.Build.BOARD != null ? android.os.Build.BOARD.toLowerCase() : "";
         String device = android.os.Build.DEVICE != null ? android.os.Build.DEVICE.toLowerCase() : "";
         String model = android.os.Build.MODEL != null ? android.os.Build.MODEL.toLowerCase() : "";
 
+        // POCO X3 Pro (SD 860 / SM8150-AC, Adreno 640)
+        if (model.startsWith("m2102j20s") || device.equals("vayu") || device.equals("bhima")) return true;
         // Qualcomm Snapdragon 865/865+/870 (kona), SD855 (msmnile), SD888 (lahaina), SD778G (yupik), SD765G (lito)
         if (hardware.contains("kona") || board.contains("kona") || device.contains("nio") ||
             hardware.contains("lahaina") || board.contains("lahaina") ||
@@ -480,22 +522,17 @@ public class GameConfigManager {
 
     public static boolean hasCustomDriverInstalled(Context context) {
         File customDir = getCustomDriverDir(context);
-        String name = getDriverName(context);
-        File driverFile = new File(customDir, name);
-        if (driverFile.exists() && driverFile.length() > 0) {
-            return true;
-        }
-        File[] files = customDir.listFiles((dir, fName) -> fName.endsWith(".so"));
-        return (files != null && files.length > 0);
+        return resolveBestDriverFileName(context, customDir, getDriverName(context)) != null;
     }
 
     public static String getActiveDriverDescription(Context context) {
         boolean useTurnip = isTurnipEnabled(context);
         boolean hasDriver = hasCustomDriverInstalled(context);
         if (useTurnip && hasDriver) {
-            String drvName = getDriverName(context);
+            String drvName = resolveBestDriverFileName(context, getCustomDriverDir(context), getDriverName(context));
+            if (drvName == null) return context.getString(R.string.driver_desc_turnip_missing);
             String extra = isA6xxCompatEnabled(context) ? " (noubwc, nolrz)" : "";
-            if (drvName.contains("07") && (isAdreno6xxHardware() || isA6xxCompatEnabled(context))) {
+            if (BootPolicy.adreno7(drvName) && (isAdreno6xxHardware() || isA6xxCompatEnabled(context))) {
                 extra += context.getString(R.string.driver_warn_a7xx_on_a6xx);
             }
             return context.getString(R.string.driver_desc_turnip_active, drvName, extra);
@@ -636,6 +673,16 @@ public class GameConfigManager {
                .edit().putBoolean(PREF_NATIVE_RENDERER, enabled).apply();
     }
 
+    public static boolean isLowEndEffectsEnabled(Context context) {
+        return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                      .getBoolean(PREF_LOW_END_EFFECTS, false);
+    }
+
+    public static void setLowEndEffectsEnabled(Context context, boolean enabled) {
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+               .edit().putBoolean(PREF_LOW_END_EFFECTS, enabled).apply();
+    }
+
     public static boolean isShowFpsEnabled(Context context) {
         return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
                       .getBoolean(PREF_SHOW_FPS, true);
@@ -714,7 +761,7 @@ public class GameConfigManager {
                 .putInt(PREF_PRESENT_EFFECT_IDX, 0)
                 .putBoolean(PREF_ASYNC_SHADERS, true)
                 .putInt(PREF_PIPELINE_THREADS_IDX, 1)
-                .putBoolean(PREF_TURBO, useTurnip)
+                .putBoolean(PREF_TURBO, BootPolicy.allowAdrenoTurbo(useTurnip, getDriverName(context), isMediaTek()))
                 .apply();
         saveTomlConfig(context);
     }
@@ -815,15 +862,27 @@ public class GameConfigManager {
     private static String checkDirHasXex(String dirPath) {
         if (dirPath == null || dirPath.isEmpty()) return null;
         File dir = new File(dirPath);
-        if (findDefaultXexInDir(dir) != null) {
+        if (findMissingGameFile(dir) == null) {
             return dir.getAbsolutePath();
         }
         File nested = new File(dir, "game");
+        if (findMissingGameFile(nested) == null) {
+            return nested.getAbsolutePath();
+        }
+        File[] children = dir.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                if (child.isDirectory() && findMissingGameFile(child) == null) {
+                    return child.getAbsolutePath();
+                }
+            }
+        }
+        if (findDefaultXexInDir(dir) != null) {
+            return dir.getAbsolutePath();
+        }
         if (findDefaultXexInDir(nested) != null) {
             return nested.getAbsolutePath();
         }
-        // Also scan 1 level of subdirectories (e.g. user selected /storage/<SD>/Games/DantesInferno parent)
-        File[] children = dir.listFiles();
         if (children != null) {
             for (File child : children) {
                 if (child.isDirectory() && findDefaultXexInDir(child) != null) {
@@ -866,6 +925,7 @@ public class GameConfigManager {
 
         boolean useNativeRenderer = isNativeRendererEnabled(context);
         sb.append("renderer = \"").append(useNativeRenderer ? "dante" : "xenos").append("\"\n");
+        sb.append("dante_low_end_effects = ").append(isLowEndEffectsEnabled(context) ? "true" : "false").append("\n");
         sb.append("resolution = \"720p\"\n");
         sb.append("resolution_scale = 1\n");
         sb.append("draw_resolution_scale_x = 1\n");
@@ -951,6 +1011,10 @@ public class GameConfigManager {
 
         try {
             writeConfigIfChanged(tomlFile, tomlContent);
+            SharedPreferences migrated = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+            if (!migrated.getBoolean("content_config_v30", false)) {
+                migrated.edit().putBoolean("content_config_v30", true).apply();
+            }
             Log.i(TAG, "Saved TOML config to: " + tomlFile.getAbsolutePath());
         } catch (IOException e) {
             Log.e(TAG, "Failed to write dantes_inferno.toml: " + e.getMessage(), e);
@@ -1019,119 +1083,104 @@ public class GameConfigManager {
 
     public static String extractDriverZip(Context context, android.net.Uri uri) throws Exception {
         File customDir = getCustomDriverDir(context);
-        File[] oldFiles = customDir.listFiles();
-        if (oldFiles != null) {
-            for (File f : oldFiles) f.delete();
+        File stagingDir = new File(context.getFilesDir(), "custom_driver_staging");
+        deleteDirectoryContents(stagingDir);
+        if (!stagingDir.exists()) {
+            stagingDir.mkdirs();
         }
 
-        String resolvedLibraryName = null;
-
-        try (java.io.InputStream rawIn = context.getContentResolver().openInputStream(uri);
-             java.io.BufferedInputStream bufIn = new java.io.BufferedInputStream(rawIn);
-             java.util.zip.ZipInputStream zipIn = new java.util.zip.ZipInputStream(bufIn)) {
-
-            java.util.zip.ZipEntry entry;
-            byte[] buffer = new byte[64 * 1024];
-
-            while ((entry = zipIn.getNextEntry()) != null) {
-                String name = entry.getName();
-                if (entry.isDirectory() || name.contains("..")) {
-                    zipIn.closeEntry();
-                    continue;
+        String metaLibraryName = null;
+        try {
+            try (java.io.InputStream rawIn = context.getContentResolver().openInputStream(uri)) {
+                if (rawIn == null) {
+                    throw new IOException("Cannot open selected driver ZIP");
                 }
+                try (java.io.BufferedInputStream bufIn = new java.io.BufferedInputStream(rawIn);
+                     java.util.zip.ZipInputStream zipIn = new java.util.zip.ZipInputStream(bufIn)) {
 
-                String simpleName = new File(name).getName();
-                File outFile = new File(customDir, simpleName);
+                    java.util.zip.ZipEntry entry;
+                    byte[] buffer = new byte[64 * 1024];
 
-                if ("meta.json".equalsIgnoreCase(simpleName)) {
-                    java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
-                    int len;
-                    while ((len = zipIn.read(buffer)) > 0) {
-                        baos.write(buffer, 0, len);
-                    }
-                    byte[] jsonBytes = baos.toByteArray();
-                    try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {
-                        fos.write(jsonBytes);
-                    }
-                    try {
-                        org.json.JSONObject json = new org.json.JSONObject(new String(jsonBytes, java.nio.charset.StandardCharsets.UTF_8));
-                        resolvedLibraryName = json.optString("libraryName", null);
-                    } catch (Exception e) {
-                        Log.w(TAG, "Failed to parse meta.json: " + e.getMessage());
-                    }
-                } else {
-                    try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {
-                        int len;
-                        while ((len = zipIn.read(buffer)) > 0) {
-                            fos.write(buffer, 0, len);
+                    while ((entry = zipIn.getNextEntry()) != null) {
+                        String name = entry.getName();
+                        if (entry.isDirectory() || name == null || name.contains("..")) {
+                            zipIn.closeEntry();
+                            continue;
                         }
-                    }
-                    if (simpleName.endsWith(".so") && resolvedLibraryName == null) {
-                        if (simpleName.equals("vulkan.adreno.so") || simpleName.contains("turnip") || simpleName.contains("freedreno")) {
-                            resolvedLibraryName = simpleName;
+
+                        String simpleName = new File(name).getName();
+                        if (simpleName.isEmpty() || simpleName.contains("/") || simpleName.contains("\\")) {
+                            zipIn.closeEntry();
+                            continue;
                         }
+                        File outFile = new File(stagingDir, simpleName);
+
+                        if ("meta.json".equalsIgnoreCase(simpleName)) {
+                            java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+                            int len;
+                            while ((len = zipIn.read(buffer)) > 0) {
+                                baos.write(buffer, 0, len);
+                            }
+                            byte[] jsonBytes = baos.toByteArray();
+                            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {
+                                fos.write(jsonBytes);
+                            }
+                            try {
+                                org.json.JSONObject json = new org.json.JSONObject(new String(jsonBytes, java.nio.charset.StandardCharsets.UTF_8));
+                                String lib = json.optString("libraryName", null);
+                                if (lib != null && !lib.isEmpty()) {
+                                    metaLibraryName = lib;
+                                }
+                            } catch (Exception e) {
+                                Log.w(TAG, "Failed to parse meta.json: " + e.getMessage());
+                            }
+                        } else {
+                            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {
+                                int len;
+                                while ((len = zipIn.read(buffer)) > 0) {
+                                    fos.write(buffer, 0, len);
+                                }
+                            }
+                        }
+                        zipIn.closeEntry();
                     }
                 }
-                zipIn.closeEntry();
             }
-        }
 
-        resolvedLibraryName = resolveBestDriverFileName(context, customDir, resolvedLibraryName);
+            // Validate staged package BEFORE touching the currently installed driver.
+            String resolvedLibraryName = resolveBestDriverFileName(context, stagingDir, metaLibraryName);
+            if (resolvedLibraryName == null) {
+                Log.w(TAG, "Rejected driver ZIP: no suitable Vulkan library found for this GPU");
+                return null;
+            }
 
-        if (resolvedLibraryName != null) {
+            deleteDirectoryContents(customDir);
+            File[] stagedFiles = stagingDir.listFiles();
+            if (stagedFiles != null) {
+                for (File staged : stagedFiles) {
+                    if (!staged.isFile()) continue;
+                    File dest = new File(customDir, staged.getName());
+                    if (!staged.renameTo(dest)) {
+                        Files.copy(staged.toPath(), dest.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    }
+                }
+            }
+
             setTurnipEnabled(context, true);
-            setTurboEnabled(context, true);
+            setTurboEnabled(context, BootPolicy.allowAdrenoTurbo(true, resolvedLibraryName, isMediaTek()));
             setDriverName(context, resolvedLibraryName);
+            markTurnipLaunchInProgress(context, false);
+            return resolvedLibraryName;
+        } finally {
+            deleteDirectoryContents(stagingDir);
+            //noinspection ResultOfMethodCallIgnored
+            stagingDir.delete();
         }
-
-        return resolvedLibraryName;
     }
 
     public static String resolveBestDriverFileName(Context context, File customDir, String metaResolvedName) {
-        File[] files = customDir.listFiles((dir, name) -> name.endsWith(".so"));
-        if (files == null || files.length == 0) return metaResolvedName;
-
-        boolean isA6xx = isA6xxCompatEnabled(context) || isAdreno6xxHardware();
-
-        File a6xxFile = null;
-        File a7xxFile = null;
-        File freedrenoFile = null;
-        File genericVulkanFile = null;
-
-        for (File f : files) {
-            String name = f.getName().toLowerCase();
-            if (name.contains("ad06") || name.contains("a6xx") || name.contains("adreno6")) {
-                a6xxFile = f;
-            } else if (name.contains("ad07") || name.contains("a7xx") || name.contains("adreno7")) {
-                a7xxFile = f;
-            } else if (name.contains("freedreno") || name.contains("turnip") || name.contains("purple")) {
-                freedrenoFile = f;
-            } else if (name.equals("vulkan.adreno.so")) {
-                genericVulkanFile = f;
-            }
-        }
-
-        if (isA6xx && a6xxFile != null) {
-            Log.i(TAG, "Driver auto-selector: Selected Adreno 6xx driver: " + a6xxFile.getName());
-            return a6xxFile.getName();
-        } else if (!isA6xx && a7xxFile != null) {
-            Log.i(TAG, "Driver auto-selector: Selected Adreno 7xx driver: " + a7xxFile.getName());
-            return a7xxFile.getName();
-        }
-
-        if (metaResolvedName != null) {
-            File metaFile = new File(customDir, metaResolvedName);
-            if (metaFile.exists()) {
-                if (isA6xx && metaResolvedName.contains("07") && a6xxFile != null) {
-                    Log.i(TAG, "Driver auto-selector: Overriding meta.json (" + metaResolvedName + ") with A6xx driver: " + a6xxFile.getName());
-                    return a6xxFile.getName();
-                }
-                return metaResolvedName;
-            }
-        }
-
-        if (freedrenoFile != null) return freedrenoFile.getName();
-        if (genericVulkanFile != null) return genericVulkanFile.getName();
-        return files[0].getName();
+        if (customDir == null || !customDir.isDirectory()) return null;
+        // Compatibility controls GPU flags. It does not change hardware family.
+        return BootPolicy.select(customDir.listFiles(), metaResolvedName, isAdreno6xxHardware(), isMediaTek());
     }
 }

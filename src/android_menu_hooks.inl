@@ -59,7 +59,6 @@ static void Hide() {
 }
 static void Show(const uint8_t* base, uint32_t screen) {
   Hide();
-  loadSession.store(0);
   const uint32_t id = session.fetch_add(1) + 1;
   const Rows rows = Read(base, screen);
   if (rows.n >= 5) visible.store((uint64_t(id) << 24) | rows.bits());
@@ -104,12 +103,10 @@ static bool Prepare(PPCContext& ctx, uint8_t* base) {
     Accept(local, base);
     ctx.r4.u64 = local.r3.u32;
     MAIN_LOGI("FrontEnd touch session=%u row=%u item=%u", session.load(), row, rows.index[row]);
-    if (row == 1) loadSession.store(session.load());
     Hide();
   } else if (ctx.r4.u32 < 6 || ctx.r4.u32 > 9) {
     Accept(local, base);
     if (ctx.r4.u32 == local.r3.u32) {
-      if (rows.selected == 1) loadSession.store(session.load());
       Hide();
     } else {
       local = ctx;

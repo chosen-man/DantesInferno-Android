@@ -1,30 +1,39 @@
-# 📱 Community Device Compatibility Matrix
+# Android device reports · v1.0.30
 
-Help grow this list! Test the **[Latest APK](https://github.com/moralesrenzo31-dot/DantesInferno-Android/releases/latest)** on your Android phone, tablet, or handheld and submit your results in **[Issue #1 (Device Compatibility Thread)](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/1)** or via Pull Request.
+[English](README.md) · [Español](docs/README.es.md) · [Português](docs/README.pt.md) · [Русский](docs/README.ru.md)
 
-### Legend
-- ✅ **Playable** — Boots into gameplay, controls & audio work cleanly
-- 🟡 **In-Game (Issues)** — Boots into gameplay with noticeable drops, graphical glitches, or driver quirks
-- 🧪 **Testers Wanted** — Waiting for community reports on this hardware
+## Choosing a starting point
 
----
+The APK targets 64-bit ARM Android (API 26 or later). The manifest also requires a touchscreen and Vulkan 1.1 or later. Plan for the game data (roughly 8 GB), cache growth and any extra space needed while extracting your own backup. 8 GB of RAM or more is preferable. Available memory, GPU driver, game revision, cooling and scene complexity all matter. A successful launch alone cannot establish a minimum chipset or frame rate.
 
-## 🔥 Qualcomm Snapdragon (Adreno)
+- Keep your current settings for the first test after updating. Starting with the updated `v1.0.30` build, installing a new APK or receiving an Android OS update automatically retires old generated GPU shader/pipeline caches on first launch without touching saves, user data, DLC packages, custom drivers, or settings. Use the same save, camera path and cutscene, let the phone return to a similar temperature, and repeat once with warm caches.
+- For a first launch, try system Vulkan at 720p. On slower devices try 540p first. Move up to 1080p after testing a demanding scene. If 540p is already selected, try the other renderer before changing the driver.
+- On Mali, use system Vulkan first. In Native, try the optional lighter effects setting, restart and check both image quality and smoothness. It can change filtering, large compressed textures and some particle draws. It does not disable every depth-of-field or smoke effect.
+- On Adreno, try a compatible Turnip build only as a separate comparison. Keep a driver that already works. Changing resolution cannot repair an early startup crash.
 
-| Device | SoC / GPU | Android / OS | Driver | Profile | Avg FPS | Audio | Status | Tester |
-|---|---|---|---|---|---|---|---|---|
-| **POCO F5 Pro** | Snapdragon 8+ Gen 1 / Adreno 730 | Android 15 (HyperOS) | System Vulkan & Turnip | 720p Native (`v1.0.29`) | **56.1 FPS avg** (42.4 min, 0 stutters >100 ms) | Clean (`0.0` underruns) | ✅ Playable | Maintainer (`v1.0.29`) |
-| **POCO F5** | Snapdragon 7+ Gen 2 / Adreno 725 | Android 15 | Turnip v27.0.0-R3 | Balanced · 720p | Unstable (`v1.0.28`) | Clean | 🧪 Retesting `v1.0.29` | [Issue #1](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/1) (Native + Safe Mode) |
-| **Odin 2 Portal** | Snapdragon 8 Gen 2 / Adreno 740 | Android 13 | System / Turnip | 720p / 1080p | Black screen (`v1.0.28`) | — | 🧪 Retesting `v1.0.29` | [Issue #3](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/3) (Surface init fix) |
-| *Your Snapdragon 8 Elite device* | Snapdragon 8 Elite / Adreno 830 | Android 15 | System / Turnip | 1080p | — | — | 🧪 Testers Wanted | [Report here](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/1) |
-| *Your Snapdragon 8 Gen 3 device* | Snapdragon 8 Gen 3 / Adreno 750 | Android 14–15 | System / Turnip | 1080p | — | — | 🧪 Testers Wanted | [Report here](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/1) |
-| *Retroid Pocket 5 / SD 865 / 870* | Snapdragon 865/870 / Adreno 650 | Android 13–14 | Turnip | 720p | — | — | 🧪 Testers Wanted | [Report here](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/1) |
+## Device evidence & pending v1.0.30 retests
 
-## ⚡ MediaTek Dimensity / Helio / Samsung Exynos / Google Tensor (Non-Adreno)
+Results below come only from our developer device (`POCO F5 Pro`) and prior community reports on earlier builds. External devices have **not** been tested on `v1.0.30` yet, and no frame rate is promised on untested hardware. “System” describes the Vulkan driver; Native and Xenos are renderers.
 
-| Device | SoC / GPU | Android / OS | Driver | Profile | Avg FPS | Audio | Status | Tester |
-|---|---|---|---|---|---|---|---|---|
-| **Xiaomi 2510DRA23L** | MediaTek MT6789 (Helio G99) / Mali-G57 | Android 16 (API 37) | System Vulkan | Balanced · 720p | Crash on Play (`v1.0.28`) | — | 🧪 Retesting `v1.0.29` | [Issue #3](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/3) (Mali Vulkan + SW BC) |
-| *Dimensity 8100 / 8300 / 9200 / 9300 / 9400* | Mali / Immortalis | Android 13–15 | System Vulkan | 720p | — | — | 🧪 Testers Wanted | [Report here](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/1) |
-| *Galaxy S22 / S24 (Exynos 2200 / 2400)* | Xclipse (RDNA) | Android 14–15 | System Vulkan | 720p | — | — | 🧪 Testers Wanted | [Report here](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/1) |
-| *Google Pixel 7 / 8 / 9* | Tensor G2–G4 / Mali | Android 14–15 | System Vulkan | 720p | — | — | 🧪 Testers Wanted | [Report here](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/1) |
+| Device · GPU | Conditions | Observed result | Retest on updated v1.0.30 |
+|---|---|---|---|
+| POCO F5 Pro · Adreno 730 | Developer baseline: 1.0.29 Native 720p (system) + v1.0.30 (Base 1.0) | 1.0.29: Avarice rendered correctly; one 249 s run averaged 56.1 FPS (min 42.4, 0.0 audio underruns/s). v1.0.30: installed over previous build without manual cache clear; Base 1.0 DLC costumes worked at Beatrice Statues, **but stuck menu/white smoke after loading a save ([#6](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/6)) still reproduces intermittently** (pressing `START` then back clears it as a temporary workaround). | Deeper root-cause investigation for [#6](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/6) and on-device TU2 expansion testing |
+| POCO F5 · Adreno 725 | 1.0.28–29, Turnip | Frame pacing, a black screen and lingering menu smoke were reported in different circumstances. | [#1](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/1) · [#6](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/6) · three cold loads per renderer |
+| Adreno 725 · translated data | TU2, Native and custom driver reported | Black screen or exit even after clearing shaders. Changing the launcher language does not install a translation. | [#4](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/4) · compare unmodified and translated data separately |
+| Xiaomi Pad 7 · Adreno 732 | 1.0.29 | System driver stutter. Reporter estimated 60 FPS most of the time with Mr Purple T31v1, with drops. | [#7](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/7) · first area entry, repeat entry and movie |
+| Samsung M55 · Adreno 644 | Android 16, 1.0.28 | Crash with system and custom drivers. | [#5](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/5) · system first, note last visible screen |
+| POCO X3 Pro · Adreno 640 | Android 12, 1.0.29 | System driver reached EA logo then stalled. Custom driver black screen. | [#12](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/12) · test both renderers separately |
+| Odin 2 Portal · Adreno 740 | Android 13, 1.0.29, 720p | Opening movie crash reported after earlier startup issues. | [#10](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/10) · record exact timestamp and driver |
+| Xiaomi 23113RKC6G · SM8550 | Android 15, Recompa 0.6.4 | Profile prompt blocked saving. Different app build. | [#9](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/9) · verify save and reload in standalone app |
+| Samsung M35 5G · Mali-G68 | Earlier build | Reporter confirmed startup after a fix. Sustained FPS unknown. | [#3](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/3) · check gameplay |
+| Xiaomi 2510DRA23L · MT6789 | 8 GB, Recompa 0.6.3 | Exit on Play. Different app build. | [#3](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/3) · verify standalone launch |
+| Helio G99 · Mali-G57 MC2 | Separate community report | About 7 FPS. Experimental even if it boots. | [#3](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/3) · 540p, system, lighter effects |
+| Tecno Pova 7 Ultra · Mali-G615 MC6 | Dimensity 8350, Android 16, 8 GB | Reporter confirmed 60 FPS after an earlier fix. | [#8](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/8) · keep working settings and check for regressions |
+| POCO X7 Pro · Mali-G720 MC7 | Dimensity 8400 Ultra, TU2, 1.0.29 | Xenos reached module launch without a picture. Separate Native exit record. | [#11](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/11) · collect separate boot logs |
+| Motorola Edge 60 Fusion · Mali-G615 MC2 | Dimensity 7300, 8 GB, Native 720p, system, 30 FPS cap | Stable combat at 30 FPS. In-engine effects dropped to 7–8 FPS. | [#15](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/15) · repeat same scene with lighter effects off and on |
+
+## Reporting a result
+
+[Open an issue](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/new/choose) or reply to the original thread. Include the app and version, device, OS, RAM, GPU/driver, game revision (Base or TU2), renderer, resolution, cap, scene, average/minimum FPS and audio behavior. Mention whether the second pass improves. For a crash, save the relevant lines of `last_boot.log` immediately and check the session marker and timestamp of `last_abnormal_exit.log`. Redact private paths and identifiers. Please keep game files, saves, account details and DLC packages private.
+
+For [optional content](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/14), report the package type and whether import, detection and offline play each succeeded. A package listed by the launcher still needs compatible game data and valid metadata.

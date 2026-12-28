@@ -153,7 +153,7 @@ public class TitleActivity extends AppCompatActivity {
                 .setMessage(lastBootErr)
                 .setPositiveButton(R.string.ok_btn, null)
                 .show();
-        } else if (GameConfigManager.checkAndRecoverTurnipCrash(this)) {
+        } else if (!MainActivity.isSessionActive() && GameConfigManager.checkAndRecoverTurnipCrash(this)) {
             new AlertDialog.Builder(this)
                 .setTitle(R.string.boot_recovery_title)
                 .setMessage(R.string.boot_recovery_message)
@@ -266,7 +266,7 @@ public class TitleActivity extends AppCompatActivity {
         }
 
         if (tvSubtitleBadge != null) {
-            String versionName = "1.0.29";
+            String versionName = "1.0.30";
             try {
                 android.content.pm.PackageInfo pInfo = getPackageManager().getPackageInfo(getPackageName(), 0);
                 if (pInfo != null && pInfo.versionName != null && !pInfo.versionName.isEmpty()) {
@@ -456,7 +456,13 @@ public class TitleActivity extends AppCompatActivity {
             if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
                 String resolved = GameConfigManager.resolveTreeUriToPath(data.getData());
                 if (resolved != null) {
-                    XexInspector.Result inspect = XexInspector.inspectDirectory(new File(resolved));
+                    File resolvedDir = new File(resolved);
+                    String missingFile = GameConfigManager.findMissingGameFile(resolvedDir);
+                    if (missingFile != null) {
+                        Toast.makeText(this, getString(R.string.folder_missing_file, missingFile), Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    XexInspector.Result inspect = XexInspector.inspectDirectory(resolvedDir);
                     if (inspect.mode == XexInspector.EngineMode.INVALID) {
                         Toast.makeText(this, R.string.folder_missing_xex, Toast.LENGTH_LONG).show();
                         return;
@@ -591,7 +597,10 @@ public class TitleActivity extends AppCompatActivity {
             btnSettings.setEnabled(false);
         }
 
-        boolean turnipRequested = GameConfigManager.isTurnipEnabled(this);
+        boolean hasIsoExtra = (isoPath != null && !isoPath.isEmpty());
+        boolean turnipRequested = !hasIsoExtra
+                && GameConfigManager.isTurnipEnabled(this)
+                && GameConfigManager.hasCustomDriverInstalled(this);
         GameConfigManager.markTurnipLaunchInProgress(this, turnipRequested);
 
         Intent intent = new Intent(TitleActivity.this, MainActivity.class);

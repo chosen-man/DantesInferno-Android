@@ -32,6 +32,7 @@
     <string name="select_source_iso">💿 Xbox 360 disc image (.iso)</string>
     <string name="folder_linked_success">Folder linked: %1$s</string>
     <string name="folder_missing_xex">The selected folder does not contain default.xex</string>
+    <string name="folder_missing_file">Missing required file %1$s in the selected folder.</string>
     <string name="select_folder_toast">Choose the folder containing default.xex</string>
     <string name="gpu_driver_turnip_short">GPU: Turnip Driver</string>
     <string name="gpu_driver_system_short">GPU: System Vulkan Driver</string>
@@ -330,4 +331,29 @@
     <string name="desc_native_renderer">Replaces Xenos GPU emulation with the native DiligentCore Vulkan renderer. Falls back automatically to Xenos if startup fails. Requires app restart.</string>
     <string name="native_renderer_enabled_toast">Native renderer enabled. Restart the app to apply.</string>
     <string name="native_renderer_disabled_toast">Xenos renderer restored (default). Restart the app to apply.</string>
+    <string name="section_dlc_content">DLC &amp; EXTRAS (ST. LUCIA / DARK FOREST / COSTUMES)</string>
+    <string name="label_dlc_packs">Install Xbox 360 DLC Packages</string>
+    <string name="desc_dlc_packs">Import Xbox 360 STFS packages (LIVE/PIRS/CON), .zip packs, or extracted 454108CF folders for Trials of St. Lucia, The Dark Forest, costumes, relics, and soul packs.</string>
+    <string name="dlc_status_none">No DLC packages installed</string>
+    <string name="dlc_status_installed">%1$d DLC installed: %2$s</string>
+    <string name="dlc_compat_tu2_note">Use your own packages and original metadata. Check TU2 for expansions. Availability depends on the package and game version.</string>
+    <string name="dlc_compat_tu2_ready">TU2 detected. Test each imported item offline in the game. Online features are unavailable.</string>
+    <string name="btn_install_dlc_file">Install DLC File(s) (STFS / .zip)…</string>
+    <string name="btn_install_dlc_folder">Install DLC Folder…</string>
+    <string name="btn_manage_dlcs">Manage / Remove Installed DLCs…</string>
+    <string name="dlc_installing_toast">Validating and installing DLC…</string>
+    <string name="dlc_install_success">Installed %1$d DLC: %2$s. Restart the game to load.</string>
+    <string name="dlc_install_failed">DLC install failed: %1$s</string>
+    <string name="dlc_none_found">No valid Dante\'s Inferno DLC (Title ID 454108CF) found.</string>
+    <string name="dlc_manage_dialog_title">Installed DLCs (tap to remove)</string>
+    <string name="dlc_remove_confirm_title">Remove DLC?</string>
+    <string name="dlc_remove_confirm_msg">Remove \"%1$s\" and its extracted files?</string>
+    <string name="dlc_remove_btn">Remove</string>
+    <string name="dlc_remove_all_btn">Remove All</string>
+    <string name="dlc_removed_toast">Removed DLC: %1$s</string>
+    <string name="dlc_removed_all_toast">Removed %1$d DLC packages</string>
+    <string name="label_low_end_effects">Mali / Light Effects Mode (Particles &amp; Textures)</string>
+    <string name="desc_low_end_effects">Native renderer only. Reduces selected particle effects and texture filtering. Large software-decoded textures may lose detail. Restart and compare the same scene.</string>
+    <string name="low_end_effects_enabled_toast">Mali / Light Effects mode enabled. Restart for full texture savings.</string>
+    <string name="low_end_effects_disabled_toast">Full native effects &amp; textures restored.</string>
 </resources>

@@ -23,6 +23,8 @@ import java.util.Map;
 public class SettingsActivity extends AppCompatActivity {
 
     private static final int REQUEST_CODE_DRIVER_ZIP = 2001;
+    private static final int REQUEST_CODE_DLC_FILE = 2002;
+    private static final int REQUEST_CODE_DLC_FOLDER = 2003;
 
     // Driver & Debug Controls
     private SwitchCompat switchUseTurnip;
@@ -30,6 +32,7 @@ public class SettingsActivity extends AppCompatActivity {
     private SwitchCompat switchDisableDebug;
     private SwitchCompat switchA6xxCompat;
     private SwitchCompat switchNativeRenderer;
+    private SwitchCompat switchLowEndEffects;
     private SwitchCompat switchShowFps;
     private Spinner spinnerFpsOpacity;
     private TextView tvDriverStatus;
@@ -62,7 +65,12 @@ public class SettingsActivity extends AppCompatActivity {
     private SwitchCompat switchAsyncShaders;
     private Spinner spinnerShaderThreads;
 
-    // Shader Cache
+    // DLC & Shader Cache
+    private TextView tvDlcStatus;
+    private TextView tvDlcCompatNote;
+    private Button btnInstallDlcFile;
+    private Button btnInstallDlcFolder;
+    private Button btnManageDlcs;
     private TextView tvShaderCacheSize;
     private Button btnClearShaderCache;
     private Button btnApplyQuickSettings;
@@ -102,6 +110,7 @@ public class SettingsActivity extends AppCompatActivity {
         setupDriverSection();
         setupVirtualControllerSection();
         setupGraphicsSection();
+        setupDlcSection();
         setupCacheSection();
         android.widget.RadioGroup tabs = findViewById(R.id.settings_tabs);
         tabs.setOnCheckedChangeListener((group, id) -> {
@@ -110,7 +119,10 @@ public class SettingsActivity extends AppCompatActivity {
             findViewById(R.id.page_controls).setVisibility(id == R.id.tab_controls ? View.VISIBLE : View.GONE);
             findViewById(R.id.page_storage).setVisibility(id == R.id.tab_storage ? View.VISIBLE : View.GONE);
             ((android.widget.ScrollView)findViewById(R.id.settings_scroll)).scrollTo(0, 0);
-            if (id == R.id.tab_storage) updateShaderCacheDisplay();
+            if (id == R.id.tab_storage) {
+                updateDlcStatusDisplay();
+                updateShaderCacheDisplay();
+            }
         });
         tabs.check(R.id.tab_performance);
     }
@@ -183,6 +195,7 @@ public class SettingsActivity extends AppCompatActivity {
         switchDisableDebug = findViewById(R.id.switch_disable_debug);
         switchA6xxCompat = findViewById(R.id.switch_a6xx_compat);
         switchNativeRenderer = findViewById(R.id.switch_native_renderer);
+        switchLowEndEffects = findViewById(R.id.switch_low_end_effects);
         switchShowFps = findViewById(R.id.switch_show_fps);
         spinnerFpsOpacity = findViewById(R.id.spinner_fps_opacity);
         tvDriverStatus = findViewById(R.id.tv_settings_driver_name);
@@ -210,6 +223,11 @@ public class SettingsActivity extends AppCompatActivity {
         switchAsyncShaders = findViewById(R.id.switch_async_shaders);
         spinnerShaderThreads = findViewById(R.id.spinner_shader_threads);
 
+        tvDlcStatus = findViewById(R.id.tv_dlc_status);
+        tvDlcCompatNote = findViewById(R.id.tv_dlc_compat_note);
+        btnInstallDlcFile = findViewById(R.id.btn_install_dlc_file);
+        btnInstallDlcFolder = findViewById(R.id.btn_install_dlc_folder);
+        btnManageDlcs = findViewById(R.id.btn_manage_dlcs);
         tvShaderCacheSize = findViewById(R.id.tv_shader_cache_size);
         btnClearShaderCache = findViewById(R.id.btn_clear_shader_cache);
         btnApplyQuickSettings = findViewById(R.id.btn_apply_quick_settings);
@@ -283,8 +301,10 @@ public class SettingsActivity extends AppCompatActivity {
                 GameConfigManager.setTurnipEnabled(this, isChecked);
                 if (isChecked) {
                     GameConfigManager.markTurnipLaunchInProgress(this, false);
-                    GameConfigManager.setTurboEnabled(this, true);
-                    if (switchTurboMode != null) switchTurboMode.setChecked(true);
+                    boolean allowTurbo = BootPolicy.allowAdrenoTurbo(
+                            true, GameConfigManager.getDriverName(this), GameConfigManager.isMediaTek());
+                    GameConfigManager.setTurboEnabled(this, allowTurbo);
+                    if (switchTurboMode != null) switchTurboMode.setChecked(allowTurbo);
                 } else {
                     GameConfigManager.setTurboEnabled(this, false);
                     if (switchTurboMode != null) switchTurboMode.setChecked(false);
@@ -329,6 +349,18 @@ public class SettingsActivity extends AppCompatActivity {
                 int msgRes = isChecked
                     ? R.string.native_renderer_enabled_toast
                     : R.string.native_renderer_disabled_toast;
+                Toast.makeText(this, msgRes, Toast.LENGTH_LONG).show();
+            });
+        }
+
+        if (switchLowEndEffects != null) {
+            switchLowEndEffects.setChecked(GameConfigManager.isLowEndEffectsEnabled(this));
+            switchLowEndEffects.setOnCheckedChangeListener((bv, isChecked) -> {
+                GameConfigManager.setLowEndEffectsEnabled(this, isChecked);
+                GameConfigManager.saveTomlConfig(this);
+                int msgRes = isChecked
+                    ? R.string.low_end_effects_enabled_toast
+                    : R.string.low_end_effects_disabled_toast;
                 Toast.makeText(this, msgRes, Toast.LENGTH_LONG).show();
             });
         }
@@ -395,6 +427,7 @@ public class SettingsActivity extends AppCompatActivity {
                     runOnUiThread(() -> {
                         if (driverName != null) {
                             if (switchUseTurnip != null) switchUseTurnip.setChecked(true);
+                            if (switchTurboMode != null) switchTurboMode.setChecked(GameConfigManager.isTurboEnabled(this));
                             updateDriverStatusText();
                             Toast.makeText(this, getString(R.string.driver_installed_success, driverName), Toast.LENGTH_LONG).show();
                         } else {
@@ -407,7 +440,180 @@ public class SettingsActivity extends AppCompatActivity {
                     });
                 }
             }).start();
+        } else if (requestCode == REQUEST_CODE_DLC_FILE && resultCode == Activity.RESULT_OK && data != null) {
+            final java.util.List<Uri> uris = new java.util.ArrayList<>();
+            if (data.getClipData() != null) {
+                int count = data.getClipData().getItemCount();
+                for (int i = 0; i < count; i++) {
+                    Uri u = data.getClipData().getItemAt(i).getUri();
+                    if (u != null) uris.add(u);
+                }
+            } else if (data.getData() != null) {
+                uris.add(data.getData());
+            }
+            if (!uris.isEmpty()) {
+                Toast.makeText(this, R.string.dlc_installing_toast, Toast.LENGTH_SHORT).show();
+                new Thread(() -> {
+                    DlcManager.ImportResult agg = new DlcManager.ImportResult();
+                    for (Uri u : uris) {
+                        agg.merge(DlcManager.importFromUri(getApplicationContext(), u));
+                    }
+                    if (agg.totalSuccess() > 0) {
+                        GameConfigManager.saveTomlConfig(getApplicationContext());
+                    }
+                    runOnUiThread(() -> onDlcImportComplete(agg));
+                }, "DlcFileImport").start();
+            }
+        } else if (requestCode == REQUEST_CODE_DLC_FOLDER && resultCode == Activity.RESULT_OK
+                && data != null && data.getData() != null) {
+            final Uri treeUri = data.getData();
+            Toast.makeText(this, R.string.dlc_installing_toast, Toast.LENGTH_SHORT).show();
+            new Thread(() -> {
+                DlcManager.ImportResult res = DlcManager.importFromTreeUri(getApplicationContext(), treeUri);
+                if (res.totalSuccess() > 0) {
+                    GameConfigManager.saveTomlConfig(getApplicationContext());
+                }
+                runOnUiThread(() -> onDlcImportComplete(res));
+            }, "DlcFolderImport").start();
         }
+    }
+
+    private void setupDlcSection() {
+        if (btnInstallDlcFile != null) {
+            btnInstallDlcFile.setOnClickListener(v -> {
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                startActivityForResult(intent, REQUEST_CODE_DLC_FILE);
+            });
+        }
+        if (btnInstallDlcFolder != null) {
+            btnInstallDlcFolder.setOnClickListener(v -> {
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                startActivityForResult(intent, REQUEST_CODE_DLC_FOLDER);
+            });
+        }
+        if (btnManageDlcs != null) {
+            btnManageDlcs.setOnClickListener(v -> showManageDlcsDialog());
+        }
+    }
+
+    private int dlcRequest;
+
+    private void updateDlcStatusDisplay() {
+        if (tvDlcStatus == null) return;
+        final int request = ++dlcRequest;
+        new Thread(() -> {
+            java.io.File storage = GameConfigManager.getStorageDir(getApplicationContext());
+            java.io.File userData = GameConfigManager.getUserDataDir(getApplicationContext());
+            java.util.List<DlcManager.InstalledDlc> list = DlcManager.listInstalledDlcs(storage, userData);
+            XexInspector.Result xex = XexInspector.inspectDirectory(GameConfigManager.getGameDir(getApplicationContext()));
+            final boolean isTu2 = xex != null && xex.useTu2Engine();
+            runOnUiThread(() -> {
+                if (request != dlcRequest || isDestroyed() || isFinishing()) return;
+                if (list.isEmpty()) {
+                    tvDlcStatus.setText(R.string.dlc_status_none);
+                    tvDlcStatus.setTextColor(0xFF8B949E);
+                } else {
+                    StringBuilder names = new StringBuilder();
+                    int shown = Math.min(list.size(), 4);
+                    for (int i = 0; i < shown; i++) {
+                        if (i > 0) names.append(", ");
+                        names.append(list.get(i).displayName);
+                    }
+                    if (list.size() > shown) {
+                        names.append(" (+").append(list.size() - shown).append(")");
+                    }
+                    tvDlcStatus.setText(getString(R.string.dlc_status_installed, list.size(), names.toString()));
+                    tvDlcStatus.setTextColor(0xFF7EE787);
+                }
+                if (tvDlcCompatNote != null) {
+                    tvDlcCompatNote.setText(isTu2 ? R.string.dlc_compat_tu2_ready : R.string.dlc_compat_tu2_note);
+                }
+                if (btnManageDlcs != null) {
+                    btnManageDlcs.setEnabled(!list.isEmpty());
+                }
+            });
+        }, "DlcStatusScan").start();
+    }
+
+    private void onDlcImportComplete(DlcManager.ImportResult res) {
+        if (isDestroyed() || isFinishing()) return;
+        updateDlcStatusDisplay();
+        if (res.totalSuccess() > 0) {
+            StringBuilder names = new StringBuilder();
+            int shown = Math.min(res.installedNames.size(), 3);
+            for (int i = 0; i < shown; i++) {
+                if (i > 0) names.append(", ");
+                names.append(res.installedNames.get(i));
+            }
+            if (res.installedNames.size() > shown) {
+                names.append(" (+").append(res.installedNames.size() - shown).append(")");
+            }
+            Toast.makeText(this,
+                    getString(R.string.dlc_install_success, res.totalSuccess(), names.toString()),
+                    Toast.LENGTH_LONG).show();
+        } else {
+            String detail = res.errors.isEmpty() ? getString(R.string.dlc_none_found) : res.errors.get(0);
+            Toast.makeText(this, getString(R.string.dlc_install_failed, detail), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void showManageDlcsDialog() {
+        new Thread(() -> {
+            java.io.File storage = GameConfigManager.getStorageDir(getApplicationContext());
+            java.io.File userData = GameConfigManager.getUserDataDir(getApplicationContext());
+            java.util.List<DlcManager.InstalledDlc> list = DlcManager.listInstalledDlcs(storage, userData);
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing()) return;
+                if (list.isEmpty()) {
+                    Toast.makeText(this, R.string.dlc_status_none, Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                CharSequence[] items = new CharSequence[list.size()];
+                for (int i = 0; i < list.size(); i++) {
+                    DlcManager.InstalledDlc d = list.get(i);
+                    items[i] = d.displayName + " (" + DlcManager.formatSizeMb(d.sizeBytes) + ")";
+                }
+                new androidx.appcompat.app.AlertDialog.Builder(this)
+                        .setTitle(R.string.dlc_manage_dialog_title)
+                        .setItems(items, (dialog, which) -> {
+                            DlcManager.InstalledDlc target = list.get(which);
+                            new androidx.appcompat.app.AlertDialog.Builder(this)
+                                    .setTitle(R.string.dlc_remove_confirm_title)
+                                    .setMessage(getString(R.string.dlc_remove_confirm_msg, target.displayName))
+                                    .setPositiveButton(R.string.dlc_remove_btn, (d2, w2) -> {
+                                        new Thread(() -> {
+                                            DlcManager.removeDlc(storage, userData, target.contentId);
+                                            GameConfigManager.saveTomlConfig(getApplicationContext());
+                                            runOnUiThread(() -> {
+                                                updateDlcStatusDisplay();
+                                                Toast.makeText(this,
+                                                        getString(R.string.dlc_removed_toast, target.displayName),
+                                                        Toast.LENGTH_SHORT).show();
+                                            });
+                                        }, "DlcRemoveOne").start();
+                                    })
+                                    .setNegativeButton(android.R.string.cancel, null)
+                                    .show();
+                        })
+                        .setNeutralButton(R.string.dlc_remove_all_btn, (dialog, which) -> {
+                            new Thread(() -> {
+                                int count = DlcManager.removeAllDlcs(storage, userData);
+                                GameConfigManager.saveTomlConfig(getApplicationContext());
+                                runOnUiThread(() -> {
+                                    updateDlcStatusDisplay();
+                                    Toast.makeText(this,
+                                            getString(R.string.dlc_removed_all_toast, count),
+                                            Toast.LENGTH_SHORT).show();
+                                });
+                            }, "DlcRemoveAll").start();
+                        })
+                        .setNegativeButton(android.R.string.ok, null)
+                        .show();
+            });
+        }, "DlcListDialog").start();
     }
 
     private void setupVirtualControllerSection() {

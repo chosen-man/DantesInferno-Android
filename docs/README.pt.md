@@ -14,10 +14,10 @@
 
 <p align="center">
   <a href="https://github.com/moralesrenzo31-dot/DantesInferno-Android/releases/latest">
-    <img src="https://img.shields.io/badge/⬇️_Baixar_Último_APK-v1.0.29_(ARM64)-B92C20?style=for-the-badge" alt="Baixar APK" />
+    <img src="https://img.shields.io/badge/⬇️_Baixar_Último_APK-v1.0.30_(ARM64)-B92C20?style=for-the-badge" alt="Baixar APK" />
   </a>
-  <a href="https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/1">
-    <img src="https://img.shields.io/badge/🧪_Enviar_Seus_FPS-Issue_%231-D4A762?style=for-the-badge" alt="Enviar FPS" />
+  <a href="https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/new/choose">
+    <img src="https://img.shields.io/badge/🧪_Enviar_Seus_FPS-GitHub-D4A762?style=for-the-badge" alt="Enviar FPS" />
   </a>
   <a href="https://github.com/moralesrenzo31-dot/DantesInferno-Android/discussions">
     <img src="https://img.shields.io/badge/💬_Discussões_da_Comunidade-Entrar-2F6F4E?style=for-the-badge" alt="Discussões" />
@@ -64,6 +64,12 @@ Diferente de emuladores tradicionais ou JIT, a recompilação estática traduz p
 
 ---
 
+## ✨ Novidades da versão 1.0.30
+
+O renderizador nativo converte blocos de textura vizinhos em conjunto e reutiliza até 4 MiB na decodificação de texturas BC pela CPU. Os dois modos reduzem a espera na leitura de arquivos. A atualização traz reforços na inicialização do TU2, rotação automática de caches de GPU ao atualizar o APK ou o Android (sem apagar saves, DLCs ou configurações), recuperação após falhas e gerenciador local de DLC (trajes Base 1.0 verificados no POCO F5 Pro nas Estátuas de Beatriz; expansões TU2 exigem TU2 e são apenas offline). **Problema conhecido ([#6](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/6)):** a tela de menu/fumaça branca travada ao carregar um save ainda ocorre de forma intermitente; pressionar `START` e voltar limpa a tela temporariamente enquanto seguimos investigando a causa raiz.
+
+---
+
 ## ✨ Novidades da `v1.0.29`
 
 ### ⚡ Renderizador Nativo Vulkan (DiligentCore) e Estabilidade
@@ -99,16 +105,11 @@ Troque com **1 toque** direto no launcher:
 
 ---
 
-## 📱 Requisitos do Sistema
+## 📱 Requisitos e configuração inicial
 
-| Requisito | Mínimo | Recomendado |
-|---|---|---|
-| **Sistema** | Android 8.0 (API 26) | Android 12–15 (API 31+, com ADPF) |
-| **Arquitetura** | ARM 64-bit (`arm64-v8a`) | ARMv8.2-A / ARMv9 (núcleos Big + Prime) |
-| **SoC** | Snapdragon 865 / 870 / Dimensity 8100 | Snapdragon 8+ Gen 1 / 8 Gen 2 / 8 Gen 3 / 8 Elite |
-| **GPU** | Vulkan 1.1+ (Adreno 6xx / Mali / Xclipse) | Adreno 7xx / 8xx (Vulkan do sistema ou Turnip) |
-| **RAM** | 6 GB | 8 GB ou mais |
-| **Armazenamento** | ~8 GB livres para sua cópia do jogo | UFS 3.0+ interno |
+Android 8.0 ou superior (API 26), ARM de 64 bits, tela sensível ao toque e Vulkan 1.1 ou superior. Reserve cerca de 8 GB para o jogo e espaço extra para cache e extração. Recomendamos 8 GB de RAM ou mais. O desempenho varia conforme o aparelho e a cena.
+
+Comece com Vulkan do sistema em 720p. Em aparelhos mais modestos teste 540p. Passe para 1080p após testar uma cena pesada. Em GPUs Mali, experimente Efeitos Leves no modo nativo e reinicie. Em Adreno, compare separadamente um driver Turnip compatível.
 
 ---
 
@@ -118,14 +119,18 @@ Troque com **1 toque** direto no launcher:
 2. **Instale o APK** no seu aparelho Android ARM64 e conceda permissão de armazenamento.
 3. **Forneça sua própria cópia legal** de *Dante's Inferno (Xbox 360)* separadamente:
    - Selecione o arquivo `.iso` diretamente no launcher, **ou**
-   - Coloque a pasta extraída (com `default.xex` e `bigfile0.viv`) em `/sdcard/DantesInferno/game`.
+   - Coloque a pasta extraída (com `default.xex`, `bigfile0.viv` e `bigfile1.viv`) em `/sdcard/DantesInferno/game`.
 4. **Escolha o perfil** (`Equilibrado · 720p` ou `Qualidade · 1080p`) e toque em **Iniciar Jogo**.
 
 ---
 
-## 💬 Feedback da Comunidade
+## 💬 Testes da comunidade
 
-Testou no seu celular? **[Abra um Issue de Feedback](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/new?template=feedback_report.md)** informando o modelo do aparelho, processador (SoC), versão do Android, driver usado (Sistema ou Turnip), perfil testado e como ficaram os FPS, o áudio e o HUD!
+Em versões anteriores, houve relatos de cerca de 7 FPS no Helio G99 e 60 FPS no Pova 7 Ultra. No Edge 60 Fusion, o combate ficou em 30 FPS e algumas cenas caíram para 7–8 FPS. O POCO X7 Pro e o X3 Pro apresentaram falhas ao iniciar. Ainda precisamos de testes da versão 1.0.30.
+
+[Consultar aparelhos e testes](../COMPATIBILITY.md) · [Enviar resultados](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/new/choose)
+
+Informe modelo, Android, driver, Base ou TU2, renderizador, resolução, limite de FPS e cena. Compare a primeira e a segunda execução.
 
 ---
 

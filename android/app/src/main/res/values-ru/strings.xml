@@ -32,6 +32,7 @@
     <string name="select_source_iso">💿 Образ диска Xbox 360 (.iso)</string>
     <string name="folder_linked_success">Папка подключена: %1$s</string>
     <string name="folder_missing_xex">В выбранной папке нет файла default.xex</string>
+    <string name="folder_missing_file">В выбранной папке отсутствует обязательный файл %1$s.</string>
     <string name="select_folder_toast">Выберите папку, содержащую default.xex</string>
     <string name="gpu_driver_turnip_short">GPU: драйвер Turnip</string>
     <string name="gpu_driver_system_short">GPU: системный драйвер Vulkan</string>
@@ -330,4 +331,29 @@
     <string name="desc_native_renderer">Заменяет эмуляцию GPU Xenos на нативный рендерер DiligentCore Vulkan. При ошибке запуска автоматически возвращается к Xenos. Требуется перезапуск приложения.</string>
     <string name="native_renderer_enabled_toast">Нативный рендерер включён. Перезапустите приложение.</string>
     <string name="native_renderer_disabled_toast">Восстановлен рендерер Xenos (по умолчанию). Перезапустите приложение.</string>
+    <string name="section_dlc_content">DLC И ДОПОЛНЕНИЯ (ST. LUCIA / DARK FOREST / КОСТЮМЫ)</string>
+    <string name="label_dlc_packs">Установка DLC-пакетов Xbox 360</string>
+    <string name="desc_dlc_packs">Импортируйте пакеты STFS Xbox 360 (LIVE/PIRS/CON), .zip-архивы или распакованные папки 454108CF для Trials of St. Lucia, The Dark Forest, костюмов, реликвий и наборов душ.</string>
+    <string name="dlc_status_none">DLC-пакеты не установлены</string>
+    <string name="dlc_status_installed">Установлено DLC (%1$d): %2$s</string>
+    <string name="dlc_compat_tu2_note">Используйте свои пакеты с исходными метаданными. Для дополнений проверьте TU2. Доступность зависит от содержимого и версии игры.</string>
+    <string name="dlc_compat_tu2_ready">Обнаружен TU2. Проверьте каждый импортированный объект в игре без подключения к сети. Сетевые функции недоступны.</string>
+    <string name="btn_install_dlc_file">Установить файл(ы) DLC (STFS / .zip)…</string>
+    <string name="btn_install_dlc_folder">Установить папку DLC…</string>
+    <string name="btn_manage_dlcs">Управление / Удаление DLC…</string>
+    <string name="dlc_installing_toast">Проверка и установка DLC…</string>
+    <string name="dlc_install_success">Установлено DLC (%1$d): %2$s. Перезапустите игру.</string>
+    <string name="dlc_install_failed">Ошибка установки DLC: %1$s</string>
+    <string name="dlc_none_found">Подходящие DLC для Dante\'s Inferno (Title ID 454108CF) не найдены.</string>
+    <string name="dlc_manage_dialog_title">Установленные DLC (нажмите для удаления)</string>
+    <string name="dlc_remove_confirm_title">Удалить DLC?</string>
+    <string name="dlc_remove_confirm_msg">Удалить «%1$s» и его распакованные файлы?</string>
+    <string name="dlc_remove_btn">Удалить</string>
+    <string name="dlc_remove_all_btn">Удалить все</string>
+    <string name="dlc_removed_toast">DLC удалён: %1$s</string>
+    <string name="dlc_removed_all_toast">Удалено DLC-пакетов: %1$d</string>
+    <string name="label_low_end_effects">Режим Mali / Лёгкие эффекты (частицы и текстуры)</string>
+    <string name="desc_low_end_effects">Только для нативного рендерера. Уменьшает количество некоторых частиц и упрощает фильтрацию текстур. Крупные текстуры, обработанные на ЦП, могут потерять детализацию. Перезапустите игру и сравните ту же сцену.</string>
+    <string name="low_end_effects_enabled_toast">Режим Mali / Лёгкие эффекты включён. Перезапустите игру для полной экономии памяти текстур.</string>
+    <string name="low_end_effects_disabled_toast">Полные нативные эффекты и текстуры восстановлены.</string>
 </resources>

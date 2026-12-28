@@ -27,6 +27,7 @@
 #include <array>
 #include <cstring>
 #include <exception>
+#include <memory>
 #include <new>
 #include <set>
 #include <unordered_map>
@@ -171,6 +172,7 @@ struct GuestTextureEntry {
   uint64_t content_hash = 0;
   uint64_t checked_frame = UINT64_MAX;
   uint64_t bytes = 0;
+  uint32_t mip_skip = 0;
 };
 
 constexpr uint64_t kUnusedFrames = 1800;
@@ -226,6 +228,57 @@ inline void SwapBlock(xenos::Endian endian, uint8_t* dst, const uint8_t* src, ui
       std::memcpy(dst, src, bytes);
       break;
   }
+}
+
+// Tiled 2D textures use up to eight adjacent blocks within a 16-byte
+// microtile. Ask the SDK for the row origin. At >=4 bytes per block, the
+// macro-column stride is a multiple of 4 KiB and the X bank bits (6,7)
+// are independent of the row. Smaller blocks use the SDK for each run.
+template <unsigned Log>
+inline void CopyTiledRow(xenos::Endian endian, uint8_t* dst, const uint8_t* memory,
+                         uint32_t limit, uint64_t address, uint32_t pitch,
+                         uint32_t ox, uint32_t y, uint32_t count) {
+  constexpr uint32_t bytes = 1u << Log;
+  constexpr uint32_t run = bytes == 1 ? 8 : 16 / bytes;
+  const auto sdk_offset = [&](uint32_t x) {
+    return uint32_t(rg::texture_util::GetTiledOffset2D(x, y, pitch, Log));
+  };
+  const uint32_t origin = Log >= 2 ? sdk_offset(0) : 0;
+  const auto offset = [&](uint32_t x) -> uint64_t {
+    if constexpr (Log < 2) return sdk_offset(x);
+    const uint32_t micro = (x & 7u) << Log;
+    return uint64_t(origin ^ ((x & 24u) << 3)) + (uint64_t(x >> 5) << (Log + 10)) +
+           ((micro & 96u) << 3) + ((micro & 16u) << 1) + (micro & 15u);
+  };
+  const auto one = [&](uint32_t x) {
+    const uint64_t src = address + offset(x + ox);
+    auto* p = dst + size_t(x) * bytes;
+    if (src + bytes > limit) return;  // destination was zero-filled
+    if constexpr (Log < 2) {
+      // Packed tails can be smaller than the endian unit. Select only the
+      // requested lanes of the aligned source word and never overrun dst.
+      const uint32_t lanes = endian == xenos::Endian::k8in32 ? 3u :
+                             endian == xenos::Endian::k16in32 ? 2u :
+                             endian == xenos::Endian::k8in16 ? 1u : 0u;
+      for (unsigned i = 0; i < bytes; ++i) {
+        const uint64_t lane = (src + i) ^ lanes;
+        if (lane < limit) p[i] = memory[lane];
+      }
+    } else {
+      SwapBlock(endian, p, memory + src, bytes);
+    }
+  };
+  uint32_t x = 0;
+  for (; x < count && ((x + ox) & (run - 1)); ++x) one(x);
+  for (; count - x >= run; x += run) {
+    const uint64_t src = address + offset(x + ox);
+    if (src + bytes * run <= limit) {
+      SwapBlock(endian, dst + size_t(x) * bytes, memory + src, bytes * run);
+    } else {
+      for (unsigned k = 0; k < run; ++k) one(x + k);
+    }
+  }
+  for (; x < count; ++x) one(x);
 }
 
 static uint64_t HashLevels(const SamplePlan& plan, const uint8_t* base) {
@@ -287,10 +340,16 @@ struct TextureCache::Impl {
   std::unordered_map<uint64_t, dl::RefCntAutoPtr<dl::ISampler>> samplers;
   std::set<uint32_t> reported_formats;
   std::vector<uint8_t> staging;
+  // Both BC upload paths run synchronously on the render thread, as for
+  // staging above. Keep at most one 1024x1024 RGBA image between uploads.
+  static constexpr size_t kReuseDecodedLimit = 4u << 20;
+  std::unique_ptr<uint8_t[]> bc_scratch;
+  size_t bc_capacity = 0;
   uint32_t uploads = 0, resolved_hits = 0, unsupported = 0;
   uint64_t uploaded_bytes = 0;
   uint64_t last_frame = 0;
   int32_t cached_aniso_override = 0;
+  bool cached_low_end_effects = false;
   uint64_t evicted = 0;
   uint64_t evicted_views = 0;
   uint32_t failures = 0;
@@ -317,6 +376,7 @@ struct TextureCache::Impl {
     uint32_t fetch[6] = {};
     uint32_t packed_filters = 0;
     int32_t aniso_override = -999;
+    bool low_end_effects = false;
     dl::ISampler* sampler = nullptr;
   };
   static constexpr size_t kSamplerSlots = 512;
@@ -336,6 +396,35 @@ struct TextureCache::Impl {
   static bool IsBcFormat(dl::TEXTURE_FORMAT fmt) {
     return fmt == dl::TEX_FORMAT_BC1_UNORM || fmt == dl::TEX_FORMAT_BC2_UNORM ||
            fmt == dl::TEX_FORMAT_BC3_UNORM || fmt == dl::TEX_FORMAT_BC5_UNORM;
+  }
+
+  // BC5 (DXN) stores only two channels (HostSwizzle = {0,1,1,1}): decoding directly
+  // to RG8_UNORM halves normal-map VRAM & L1/L2 bandwidth on Mali with bit-exact visuals.
+  static dl::TEXTURE_FORMAT DecodedBcFormat(dl::TEXTURE_FORMAT fmt) {
+    return fmt == dl::TEX_FORMAT_BC5_UNORM ? dl::TEX_FORMAT_RG8_UNORM : dl::TEX_FORMAT_RGBA8_UNORM;
+  }
+
+  static void DecodeBc5SubresourceToRg8(const uint8_t* src, uint32_t src_stride, uint32_t w,
+                                        uint32_t h, uint8_t* dst_rg) {
+    const uint32_t bx = (w + 3) / 4;
+    const uint32_t by = (h + 3) / 4;
+    for (uint32_t ty = 0; ty < by; ++ty) {
+      const uint8_t* row = src + size_t(ty) * src_stride;
+      for (uint32_t tx = 0; tx < bx; ++tx) {
+        const uint8_t* blk = row + size_t(tx) * 16u;
+        uint8_t r[16], g[16];
+        DecodeBc4Channel(blk, r);
+        DecodeBc4Channel(blk + 8, g);
+        for (uint32_t py = 0; py < 4 && ty * 4 + py < h; ++py) {
+          uint8_t* out_row = dst_rg + (size_t(ty * 4 + py) * w + tx * 4) * 2;
+          const uint32_t copy_w = std::min(4u, w - tx * 4);
+          for (uint32_t px = 0; px < copy_w; ++px) {
+            out_row[px * 2] = r[py * 4 + px];
+            out_row[px * 2 + 1] = g[py * 4 + px];
+          }
+        }
+      }
+    }
   }
 
   static void DecodeBcColorBlock(const uint8_t* src, uint8_t rgba[16][4], bool bc1_alpha) {
@@ -489,6 +578,8 @@ struct TextureCache::Impl {
           ReportFailure(kind, "host allocation", size);
           return false;
         }
+        bc_scratch.reset();
+        bc_capacity = 0;
         if (&data != &staging) std::vector<uint8_t>().swap(staging);
         Evict(last_frame, 1);
       }
@@ -574,6 +665,7 @@ struct TextureCache::Impl {
     if (frame == last_frame) return;
     last_frame = frame;
     cached_aniso_override = rex::cvar::Query<int32_t>("anisotropic_override");
+    cached_low_end_effects = rex::cvar::Query<bool>("dante_low_end_effects");
     if (frame % 600 == 0) {
       uint64_t total_bytes = 0;
       for (const auto& [k, e] : textures) total_bytes += e.bytes;
@@ -703,8 +795,9 @@ struct TextureCache::Impl {
         bool is_base = level == 0;
         uint32_t stored = std::min(level, layout.packed_level);
         const auto& storage = is_base ? layout.base : layout.mips[stored];
-        uint32_t address = is_base ? base_address : mip_address + layout.mip_offsets_bytes[stored];
-        address += slice * storage.array_slice_stride_bytes;
+        uint64_t address = is_base ? base_address :
+            uint64_t(mip_address) + layout.mip_offsets_bytes[stored];
+        address += uint64_t(slice) * storage.array_slice_stride_bytes;
         uint32_t ox = 0, oy = 0, oz = 0;
         if (level >= layout.packed_level) {
           rg::texture_util::GetPackedMipOffset(width, height, 1, format, level, ox, oy, oz);
@@ -714,26 +807,29 @@ struct TextureCache::Impl {
         offset += size_t(blocks_x) * blocks_y * bpb;
         auto endian = xenos::Endian(fetch.endianness);
         for (uint32_t y = 0; y < blocks_y; ++y) {
-          if (!fetch.tiled) {
-            uint32_t row = address + (y + oy) * pitch_bytes + ox * bpb;
-            uint32_t row_bytes = blocks_x * bpb;
-            if (row < guest::kPhysicalMemorySize &&
-                guest::kPhysicalMemorySize - row >= row_bytes) {
-              rg::texture_conversion::CopySwapBlock(endian, dst + size_t(y) * row_bytes,
-                                                    guest::PhysicalPtr(base, row), row_bytes);
-              continue;
+          const size_t row_bytes = size_t(blocks_x) * bpb;
+          auto* row_dst = dst + size_t(y) * row_bytes;
+          if (fetch.tiled) {
+            const uint8_t* memory = guest::PhysicalPtr(base, 0);
+            switch (bpb_log2) {
+              case 0: CopyTiledRow<0>(endian, row_dst, memory, guest::kPhysicalMemorySize,
+                                      address, pitch_bytes / bpb, ox, y + oy, blocks_x); break;
+              case 1: CopyTiledRow<1>(endian, row_dst, memory, guest::kPhysicalMemorySize,
+                                      address, pitch_bytes / bpb, ox, y + oy, blocks_x); break;
+              case 2: CopyTiledRow<2>(endian, row_dst, memory, guest::kPhysicalMemorySize,
+                                      address, pitch_bytes / bpb, ox, y + oy, blocks_x); break;
+              case 3: CopyTiledRow<3>(endian, row_dst, memory, guest::kPhysicalMemorySize,
+                                      address, pitch_bytes / bpb, ox, y + oy, blocks_x); break;
+              case 4: CopyTiledRow<4>(endian, row_dst, memory, guest::kPhysicalMemorySize,
+                                      address, pitch_bytes / bpb, ox, y + oy, blocks_x); break;
+              default: return false;
             }
-          }
-          for (uint32_t x = 0; x < blocks_x; ++x) {
-            uint32_t in = fetch.tiled
-                              ? uint32_t(rg::texture_util::GetTiledOffset2D(
-                                    int32_t(x + ox), int32_t(y + oy), pitch_bytes / bpb, bpb_log2))
-                              : (y + oy) * pitch_bytes + (x + ox) * bpb;
-            uint32_t source = address + in;
-            if (source >= guest::kPhysicalMemorySize || guest::kPhysicalMemorySize - source < bpb)
-              continue;
-            SwapBlock(endian, dst + (size_t(y) * blocks_x + x) * bpb,
-                      guest::PhysicalPtr(base, source), bpb);
+          } else {
+            const uint64_t row = address + uint64_t(y + oy) * pitch_bytes + uint64_t(ox) * bpb;
+            if (row >= guest::kPhysicalMemorySize) continue;
+            const size_t span = std::min<size_t>(row_bytes, guest::kPhysicalMemorySize - row);
+            rg::texture_conversion::CopySwapBlock(endian, row_dst,
+                guest::PhysicalPtr(base, uint32_t(row)), span - span % bpb);
           }
         }
         out.subresources.push_back(dl::TextureSubResData{dst, uint64_t(blocks_x) * bpb});
@@ -746,53 +842,95 @@ struct TextureCache::Impl {
   bool StoreLevels(GuestTextureEntry& entry, const LoadedLevels& levels, const HostFormat& host,
                    dl::RESOURCE_DIMENSION type, const char* name) {
     const bool decode_bc = !bc_supported && IsBcFormat(host.format);
-    std::vector<uint8_t> decoded_buf;
+    std::unique_ptr<uint8_t[]> large_decode;
     std::vector<dl::TextureSubResData> decoded_subresources;
     const dl::TextureSubResData* sub_ptr = levels.subresources.data();
     size_t sub_count = levels.subresources.size();
     size_t total_bytes = levels.data.size();
+    uint32_t out_w = levels.width;
+    uint32_t out_h = levels.height;
+    uint32_t out_levels = levels.levels;
+    uint32_t first_mip = 0;
     dl::TEXTURE_FORMAT target_fmt =
         host.typeless != dl::TEX_FORMAT_UNKNOWN ? host.typeless : host.format;
 
     if (decode_bc) {
-      size_t total_rgba = 0;
-      std::vector<size_t> offs(sub_count);
-      size_t idx = 0;
-      for (uint32_t slice = 0; slice < levels.array_size; ++slice) {
-        for (uint32_t level = 0; level < levels.levels; ++level, ++idx) {
-          uint32_t mw = std::max(levels.width >> level, 1u);
-          uint32_t mh = std::max(levels.height >> level, 1u);
-          offs[idx] = total_rgba;
-          total_rgba += size_t(mw) * mh * 4;
+      // Optional low-end Mali mode: skip mip 0 for large (>=512px) mipped BC textures
+      // (4x less VRAM & L2 bandwidth on SW-decoded particle/scene atlases; UI has 1 mip).
+      const uint32_t wanted_skip =
+          (cached_low_end_effects && levels.levels > 1 && levels.width >= 512 &&
+           levels.height >= 512)
+              ? 1u
+              : 0u;
+      first_mip = entry.texture ? std::min(entry.mip_skip, levels.levels - 1u) : wanted_skip;
+      out_w = std::max(levels.width >> first_mip, 1u);
+      out_h = std::max(levels.height >> first_mip, 1u);
+      out_levels = levels.levels - first_mip;
+      const bool is_bc5 = (host.format == dl::TEX_FORMAT_BC5_UNORM);
+      const uint32_t px_bytes = is_bc5 ? 2u : 4u;
+      const size_t out_sub_count = size_t(levels.array_size) * out_levels;
+      size_t slice_size = 0;
+      for (uint32_t level = first_mip; level < levels.levels; ++level) {
+        const auto w = std::max(levels.width >> level, 1u);
+        const auto h = std::max(levels.height >> level, 1u);
+        slice_size += size_t(w) * h * px_bytes;
+      }
+      if (!slice_size || !levels.array_size || slice_size > kMaxTextureBytes / levels.array_size) {
+        ReportFailure(name, "BC size out of range", slice_size);
+        return false;
+      }
+      const size_t total_decoded = slice_size * levels.array_size;
+      // Decoders overwrite each output pixel. Avoid a redundant full-image
+      // clear, a per-level offset vector and repeated allocation on Mali.
+      if (total_decoded > bc_capacity) {
+        bc_scratch.reset();
+        bc_capacity = 0;
+        std::unique_ptr<uint8_t[]> tmp(new (std::nothrow) uint8_t[total_decoded]);
+        if (!tmp) {
+          ReportFailure(name, "BC allocation", total_decoded);
+          return false;
+        }
+        if (total_decoded <= kReuseDecodedLimit) {
+          bc_scratch = std::move(tmp);
+          bc_capacity = total_decoded;
+        } else {
+          large_decode = std::move(tmp);
         }
       }
-      decoded_buf.resize(total_rgba);
-      decoded_subresources.reserve(sub_count);
-      idx = 0;
+      uint8_t* dst = large_decode ? large_decode.get() : bc_scratch.get();
+      decoded_subresources.reserve(out_sub_count);
       for (uint32_t slice = 0; slice < levels.array_size; ++slice) {
-        for (uint32_t level = 0; level < levels.levels; ++level, ++idx) {
+        for (uint32_t level = first_mip; level < levels.levels; ++level) {
+          const size_t src_idx = size_t(slice) * levels.levels + level;
           uint32_t mw = std::max(levels.width >> level, 1u);
           uint32_t mh = std::max(levels.height >> level, 1u);
-          uint8_t* dst = decoded_buf.data() + offs[idx];
-          DecodeBcSubresourceToRgba8(
-              host.format, static_cast<const uint8_t*>(levels.subresources[idx].pData),
-              uint32_t(levels.subresources[idx].Stride), mw, mh, dst);
-          decoded_subresources.push_back(dl::TextureSubResData{dst, uint64_t(mw) * 4});
+          if (is_bc5) {
+            DecodeBc5SubresourceToRg8(
+                static_cast<const uint8_t*>(levels.subresources[src_idx].pData),
+                uint32_t(levels.subresources[src_idx].Stride), mw, mh, dst);
+          } else {
+            DecodeBcSubresourceToRgba8(
+                host.format, static_cast<const uint8_t*>(levels.subresources[src_idx].pData),
+                uint32_t(levels.subresources[src_idx].Stride), mw, mh, dst);
+          }
+          decoded_subresources.push_back(dl::TextureSubResData{dst, uint64_t(mw) * px_bytes});
+          dst += size_t(mw) * mh * px_bytes;
         }
       }
       sub_ptr = decoded_subresources.data();
-      total_bytes = total_rgba;
-      target_fmt = dl::TEX_FORMAT_RGBA8_UNORM;
+      sub_count = out_sub_count;
+      total_bytes = total_decoded;
+      target_fmt = DecodedBcFormat(host.format);
     }
 
     if (!entry.texture) {
       dl::TextureDesc desc;
       desc.Name = name;
       desc.Type = type;
-      desc.Width = levels.width;
-      desc.Height = levels.height;
+      desc.Width = out_w;
+      desc.Height = out_h;
       desc.ArraySize = levels.array_size;
-      desc.MipLevels = levels.levels;
+      desc.MipLevels = out_levels;
       desc.Format = target_fmt;
       desc.BindFlags = dl::BIND_SHADER_RESOURCE;
       desc.Usage = dl::USAGE_DEFAULT;
@@ -807,12 +945,13 @@ struct TextureCache::Impl {
         return false;
       }
       entry.bytes = total_bytes;
+      entry.mip_skip = first_mip;
     } else {
       size_t index = 0;
       for (uint32_t slice = 0; slice < levels.array_size; ++slice) {
-        for (uint32_t level = 0; level < levels.levels; ++level, ++index) {
-          dl::Box box(0, std::max(levels.width >> level, 1u), 0,
-                      std::max(levels.height >> level, 1u));
+        for (uint32_t level = 0; level < out_levels; ++level, ++index) {
+          dl::Box box(0, std::max(out_w >> level, 1u), 0,
+                      std::max(out_h >> level, 1u));
           context->UpdateTexture(entry.texture, level, slice, box, sub_ptr[index],
                                  dl::RESOURCE_STATE_TRANSITION_MODE_TRANSITION,
                                  dl::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
@@ -835,10 +974,12 @@ TextureCache::TextureCache(dl::IRenderDevice* device, dl::IDeviceContext* contex
       device &&
       device->GetDeviceInfo().Features.TextureCompressionBC == dl::DEVICE_FEATURE_STATE_ENABLED;
   impl_->cached_aniso_override = rex::cvar::Query<int32_t>("anisotropic_override");
+  impl_->cached_low_end_effects = rex::cvar::Query<bool>("dante_low_end_effects");
 #if defined(__ANDROID__)
   __android_log_print(ANDROID_LOG_INFO, "DantesNative",
-                      "TextureCache init: TextureCompressionBC=%s",
-                      impl_->bc_supported ? "HW_BC" : "SW_RGBA8_DECODE");
+                      "TextureCache init: TextureCompressionBC=%s lowEndFx=%d",
+                      impl_->bc_supported ? "HW_BC" : "SW_RGBA8_RG8_DECODE",
+                      int(impl_->cached_low_end_effects));
 #endif
 }
 
@@ -867,22 +1008,6 @@ dl::ITextureView* TextureCache::GetView3D(const uint32_t fetch_dwords[6], const 
 void TextureCache::ForgetTexture(dl::ITexture* texture) { impl_->ForgetTexture(texture); }
 void TextureCache::NotifyResolve() { ++impl_->resolve_epoch; }
 uint64_t TextureCache::Generation() const { return impl_->generation; }
-
-static uint64_t PlaneKey2D(const uint32_t* fetch_dwords, const xenos::xe_gpu_texture_fetch_t& fetch) {
-  uint32_t identity[5] = {fetch_dwords[0] & 0xFFC00000u, fetch_dwords[1], fetch_dwords[2],
-                          fetch_dwords[5],
-                          (uint32_t(fetch.mip_min_level) << 4) | uint32_t(fetch.mip_max_level)};
-  return XXH3_64bits(identity, sizeof(identity));
-}
-
-// Reuse the upload cache's hash without reading or copying any additional guest data.
-uint64_t TextureCache::CachedPlaneHash(const uint32_t f[6], uint64_t frame) const {
-  xenos::xe_gpu_texture_fetch_t fetch;
-  std::memcpy(&fetch, f, sizeof(fetch));
-  const auto it = impl_->textures.find(PlaneKey2D(f, fetch));
-  if (it == impl_->textures.end() || it->second.checked_frame != frame) return 0;
-  return it->second.content_hash;
-}
 
 dl::ITextureView* TextureCache::Impl::View2D(const uint32_t fetch_dwords[6], const uint8_t* base,
                                              uint64_t frame, char* source, bool is_signed) {
@@ -949,7 +1074,10 @@ dl::ITextureView* TextureCache::Impl::View2D(const uint32_t fetch_dwords[6], con
 
   // The texture is identified by its address, format, size and mip setup.
   // (dword 0: pitch and tiling; 1: base and format; 2: size; 5: mip address).
-  uint64_t key = PlaneKey2D(fetch_dwords, fetch);
+  uint32_t identity[5] = {fetch_dwords[0] & 0xFFC00000u, fetch_dwords[1], fetch_dwords[2],
+                          fetch_dwords[5],
+                          (uint32_t(fetch.mip_min_level) << 4) | uint32_t(fetch.mip_max_level)};
+  uint64_t key = XXH3_64bits(identity, sizeof(identity));
   m.BeginUse(frame);
   GuestTextureEntry& entry = m.textures[key];
   src_kind = 'U';
@@ -957,11 +1085,11 @@ dl::ITextureView* TextureCache::Impl::View2D(const uint32_t fetch_dwords[6], con
     src_kind = '0';  // no signed host format: the fetch reads zero
     return store_slot(nullptr);
   }
-  // When hardware BC compression is unavailable (e.g. Mali-G57), StoreLevels decodes BC1/2/3/5
-  // into RGBA8_UNORM; the SRV view format MUST match RGBA8_UNORM (never BC*_UNORM!).
+  // When hardware BC compression is unavailable (e.g. Mali), StoreLevels decodes BC1/2/3
+  // into RGBA8_UNORM and BC5 (DXN) into RG8_UNORM; the SRV view format MUST match.
   const bool decode_bc = !m.bc_supported && Impl::IsBcFormat(host.format);
   dl::TEXTURE_FORMAT view_format =
-      is_signed ? host.snorm : (decode_bc ? dl::TEX_FORMAT_RGBA8_UNORM : host.format);
+      is_signed ? host.snorm : (decode_bc ? Impl::DecodedBcFormat(host.format) : host.format);
   auto view = [&](const LoadedTexture* loaded) {
     if (m.replacer && !is_signed) {
       if (dl::ITexture* replacement = m.replacer(entry.content_hash, loaded)) {
@@ -1051,7 +1179,7 @@ dl::ITextureView* TextureCache::Impl::ViewCube(const uint32_t fetch_dwords[6], c
   }
   const bool decode_bc = !m.bc_supported && Impl::IsBcFormat(host.format);
   dl::TEXTURE_FORMAT view_format =
-      is_signed ? host.snorm : (decode_bc ? dl::TEX_FORMAT_RGBA8_UNORM : host.format);
+      is_signed ? host.snorm : (decode_bc ? Impl::DecodedBcFormat(host.format) : host.format);
   if (entry.texture && entry.checked_frame == frame) {
     return store_slot(m.View(entry.texture, swizzle, dl::RESOURCE_DIM_TEX_CUBE, view_format));
   }
@@ -1219,6 +1347,7 @@ dl::ISampler* TextureCache::GetSampler(const uint32_t fetch_dwords[6], uint32_t 
   Impl::SamplerSlot& s_slot = m.sampler_cache[s_idx];
   if (s_slot.sampler && s_slot.packed_filters == packed_filters &&
       s_slot.aniso_override == m.cached_aniso_override &&
+      s_slot.low_end_effects == m.cached_low_end_effects &&
       std::memcmp(s_slot.fetch, fetch_dwords, 24) == 0) {
     return s_slot.sampler;
   }
@@ -1244,6 +1373,11 @@ dl::ISampler* TextureCache::GetSampler(const uint32_t fetch_dwords[6], uint32_t 
       (mip_filter == uint32_t(xenos::TextureFilter::kPoint) || mip_filter == kLinear)) {
     aniso_filter = uint32_t(aniso_override);
   }
+  if (m.cached_low_end_effects) {
+    // Full-rate bilinear instead of half-rate trilinear on 2-core Mali Valhall GPUs.
+    if (mip_filter == kLinear) mip_filter = uint32_t(xenos::TextureFilter::kPoint);
+    aniso_filter = uint32_t(xenos::AnisoFilter::kDisabled);
+  }
   if (base_map) mip_min = mip_max = 0;
   bool border = xenos::ClampModeUsesBorder(clamp_x) || xenos::ClampModeUsesBorder(clamp_y) ||
                 xenos::ClampModeUsesBorder(clamp_z);
@@ -1257,6 +1391,7 @@ dl::ISampler* TextureCache::GetSampler(const uint32_t fetch_dwords[6], uint32_t 
       std::memcpy(s_slot.fetch, fetch_dwords, 24);
       s_slot.packed_filters = packed_filters;
       s_slot.aniso_override = aniso_override;
+      s_slot.low_end_effects = m.cached_low_end_effects;
       s_slot.sampler = s;
     }
     return s;

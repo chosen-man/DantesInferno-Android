@@ -58,11 +58,18 @@ REXCVAR_DEFINE_STRING(gpu_plugin, "", "GPU",
 #include <fcntl.h>
 #include <linux/futex.h>
 #include "android_frame_policy.h"
+#include "renderer/menu_video.h"
+#include <rex/graphics/graphics_system.h>
+#include <rex/graphics/command_processor.h>
+#include <rex/graphics/pipeline/shader/shader.h>
+#include <rex/graphics/registers.h>
 #include "android_audio_policy.h"
 #include "dantes_iso_installer.h"
+#include "boot_guard.h"
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <signal.h>
 #include <unistd.h>
 #include <android/log.h>
 #include <android/trace.h>
@@ -70,8 +77,10 @@ REXCVAR_DEFINE_STRING(gpu_plugin, "", "GPU",
 #include <elf.h>
 #include <SDL3/SDL_audio.h>
 #include <SDL3/SDL_events.h>
+#include <rex/exception_handler.h>
 #include <rex/ppc/context.h>
 #include <rex/memory/utils.h>
+#include <rex/system/thread_state.h>
 #include <rex/thread.h>
 #include <rex/platform.h>
 #include <rex/platform/dynlib.h>
@@ -129,6 +138,7 @@ bool IsXenosHostRenderingDisabled() noexcept;
 void NotifyNativeFramePresented() noexcept;
 void ReportHudSceneFrame(uint32_t draws, bool fullscreen_video) noexcept;
 int GetHudSceneMode() noexcept;
+void InstallAndroidFaultHandler() noexcept;
 }  // namespace dantes
 #if defined(DANTESINFERNO_NATIVE_RENDERER)
 namespace renderer {
@@ -792,6 +802,259 @@ static RexMapFileViewFn g_real_rex_map_file_view = nullptr;
 static RexUnmapFileViewFn g_real_rex_unmap_file_view = nullptr;
 static VulkanDeviceCreateIfSupportedFn g_real_vk_device_create_if_supported = nullptr;
 
+// Android v1.0.29 TU2/runtime stability GOT & vtable fixes (issues #4 & #11):
+// 1. Null-object guards on KeWaitForSingleObject / KeWaitForMultipleObjects /
+//    NtWaitForMultipleObjectsEx (TU2 can pass null wait object pointers -> SIGSEGV).
+// 2. XLiveBaseApp::DispatchMessageSync case 0x0005000E (XUserFindUsers): return
+//    X_E_SUCCESS with zero count so TU2 does not dereference null on failure.
+// 3. XGetLanguage honors user_language cvar instead of hardcoded English (1).
+using ImpPpcFn = void (*)(PPCContext&, uint8_t*);
+using XLiveBaseDispatchSyncFn = uint32_t (*)(void*, uint32_t, uint32_t, uint32_t);
+
+static ImpPpcFn g_real_imp_xget_language = nullptr;
+static ImpPpcFn g_real_imp_ke_wait_single = nullptr;
+static ImpPpcFn g_real_imp_ke_wait_multiple = nullptr;
+static ImpPpcFn g_real_imp_nt_wait_multiple_ex = nullptr;
+static XLiveBaseDispatchSyncFn g_real_xlivebase_dispatch_sync = nullptr;
+
+static std::atomic<uint32_t> g_null_wait_guard_hits{0};
+static std::atomic<uint32_t> g_xuser_find_users_hits{0};
+static std::atomic<bool> g_fault_handler_installed{false};
+static char g_fault_log_path[512] = {};
+
+static bool GuestWaitRangeReadable(uint32_t address, uint32_t size, bool write = false) noexcept {
+  if (!address || !size || size - 1u > UINT32_MAX - address) return false;
+  auto* mem = rex::system::kernel_memory();
+  if (!mem) return false;
+  auto* heap = mem->LookupHeap(address);
+  if (!heap) return false;
+  const auto access = heap->QueryRangeAccess(address, address + size - 1u);
+  if (write) {
+    return access == rex::memory::PageAccess::kReadWrite ||
+           access == rex::memory::PageAccess::kExecuteReadWrite;
+  }
+  return (static_cast<uint32_t>(access) &
+          static_cast<uint32_t>(rex::memory::PageAccess::kReadOnly)) != 0;
+}
+
+static uint32_t LoadGuestBe32(const uint8_t* base, uint32_t address) noexcept {
+  uint32_t raw = 0;
+  std::memcpy(&raw, base + address, sizeof(raw));
+  return __builtin_bswap32(raw);
+}
+
+static void HookedImpXGetLanguage(PPCContext& ctx, uint8_t* /*base*/) {
+  uint32_t lang = 1u;
+  try {
+    const uint32_t configured = rex::cvar::Query<uint32_t>("user_language");
+    if (configured > 0u && configured < 13u) {
+      lang = configured;
+    }
+  } catch (...) {
+    lang = 1u;
+  }
+  ctx.r3.u64 = lang;
+}
+
+static void HookedImpKeWaitForSingleObject(PPCContext& ctx, uint8_t* base) {
+  if (ctx.r3.u32 == 0u || !GuestWaitRangeReadable(ctx.r3.u32, 4u)) {
+    const uint32_t n = g_null_wait_guard_hits.fetch_add(1, std::memory_order_relaxed) + 1u;
+    if (n <= 16u) {
+      __android_log_print(ANDROID_LOG_WARN, "DantesWaitGuard",
+                          "Blocked null/unreadable KeWaitForSingleObject #%u (obj=0x%08X lr=0x%08X)",
+                          n, ctx.r3.u32, static_cast<uint32_t>(ctx.lr));
+    }
+    if (n == 1u) {
+      dantes::WriteBootDiagnosticLine(fmt::format(
+          "WaitGuard: blocked null KeWaitForSingleObject obj=0x{:08X} lr=0x{:08X}",
+          ctx.r3.u32, static_cast<uint32_t>(ctx.lr)));
+    }
+    ctx.r3.u64 = 0xC000000Du;  // X_STATUS_INVALID_PARAMETER
+    return;
+  }
+  if (g_real_imp_ke_wait_single) {
+    g_real_imp_ke_wait_single(ctx, base);
+  } else {
+    ctx.r3.u64 = 0xC000000Du;
+  }
+}
+
+static void HookedImpKeWaitForMultipleObjects(PPCContext& ctx, uint8_t* base) {
+  const uint32_t count = ctx.r3.u32;
+  const uint32_t objects_ea = ctx.r4.u32;
+  if (count > 0u) {
+    bool bad = (count > 64u || objects_ea == 0u || !base ||
+                !GuestWaitRangeReadable(objects_ea, count * 4u));
+    uint32_t bad_idx = 0u;
+    uint32_t bad_obj = 0u;
+    if (!bad) {
+      for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t obj_ea = LoadGuestBe32(base, objects_ea + i * 4u);
+        if (obj_ea == 0u || !GuestWaitRangeReadable(obj_ea, 4u)) {
+          bad = true;
+          bad_idx = i;
+          bad_obj = obj_ea;
+          break;
+        }
+      }
+    }
+    if (bad) {
+      const uint32_t n = g_null_wait_guard_hits.fetch_add(1, std::memory_order_relaxed) + 1u;
+      if (n <= 16u) {
+        __android_log_print(ANDROID_LOG_WARN, "DantesWaitGuard",
+                            "Blocked invalid KeWaitForMultipleObjects #%u (count=%u arr=0x%08X idx=%u obj=0x%08X lr=0x%08X)",
+                            n, count, objects_ea, bad_idx, bad_obj, static_cast<uint32_t>(ctx.lr));
+      }
+      if (n == 1u) {
+        dantes::WriteBootDiagnosticLine(fmt::format(
+            "WaitGuard: blocked KeWaitForMultipleObjects count={} arr=0x{:08X} idx={} obj=0x{:08X} lr=0x{:08X}",
+            count, objects_ea, bad_idx, bad_obj, static_cast<uint32_t>(ctx.lr)));
+      }
+      ctx.r3.u64 = 0xC000000Du;  // X_STATUS_INVALID_PARAMETER
+      return;
+    }
+  }
+  if (g_real_imp_ke_wait_multiple) {
+    g_real_imp_ke_wait_multiple(ctx, base);
+  } else {
+    ctx.r3.u64 = 0xC000000Du;
+  }
+}
+
+static void HookedImpNtWaitForMultipleObjectsEx(PPCContext& ctx, uint8_t* base) {
+  const uint32_t count = ctx.r3.u32;
+  const uint32_t handles_ea = ctx.r4.u32;
+  if (count > 0u && (count > 64u || handles_ea == 0u ||
+                     !GuestWaitRangeReadable(handles_ea, count * 4u))) {
+    const uint32_t n = g_null_wait_guard_hits.fetch_add(1, std::memory_order_relaxed) + 1u;
+    if (n <= 16u) {
+      __android_log_print(ANDROID_LOG_WARN, "DantesWaitGuard",
+                          "Blocked invalid NtWaitForMultipleObjectsEx #%u (count=%u arr=0x%08X lr=0x%08X)",
+                          n, count, handles_ea, static_cast<uint32_t>(ctx.lr));
+    }
+    ctx.r3.u64 = 0xC000000Du;  // X_STATUS_INVALID_PARAMETER
+    return;
+  }
+  if (g_real_imp_nt_wait_multiple_ex) {
+    g_real_imp_nt_wait_multiple_ex(ctx, base);
+  } else {
+    ctx.r3.u64 = 0xC000000Du;
+  }
+}
+
+static uint32_t HookedXLiveBaseDispatchMessageSync(void* self,
+                                                   uint32_t message,
+                                                   uint32_t buffer_ptr,
+                                                   uint32_t buffer_length) {
+  if (message == 0x0005000Eu) {
+    // XUserFindUsers (upstream xlivebase_app.cpp patch): return X_E_SUCCESS
+    // with zero results; TU2 dereferences a null pointer on failure.
+    if (buffer_ptr != 0u && buffer_length >= 4u &&
+        GuestWaitRangeReadable(buffer_ptr, 4u, true)) {
+      if (auto* mem = rex::system::kernel_memory()) {
+        if (auto* dst = mem->TranslateVirtual<uint32_t*>(buffer_ptr)) {
+          *dst = 0u;
+        }
+      }
+    }
+    const uint32_t n = g_xuser_find_users_hits.fetch_add(1, std::memory_order_relaxed) + 1u;
+    if (n <= 4u) {
+      __android_log_print(ANDROID_LOG_INFO, "DantesXLive",
+                          "Handled XUserFindUsers (0x0005000E) #%u buf=0x%08X len=%u -> X_E_SUCCESS",
+                          n, buffer_ptr, buffer_length);
+      if (n == 1u) {
+        dantes::WriteBootDiagnosticLine("XLiveBase: handled XUserFindUsers (0x0005000E) -> OK");
+      }
+    }
+    return 0u;  // X_E_SUCCESS
+  }
+  return g_real_xlivebase_dispatch_sync
+             ? g_real_xlivebase_dispatch_sync(self, message, buffer_ptr, buffer_length)
+             : 0x80004005u;  // X_E_FAIL
+}
+
+// Installed AFTER MMIOHandler via rex::arch::ExceptionHandler::Install().
+// Never runs for handled GPU write-watch faults (0 ns normal overhead).
+// When MMIOHandler returns false on an unhandled SIGSEGV/SIGILL, prebuilt
+// librexruntimerd.so returns from its signal handler without restoring SIG_DFL,
+// re-executing the faulting instruction forever (0 FPS silent hang). We log
+// the exact host/guest context to last_boot.log + logcat and restore SIG_DFL so
+// Android terminates cleanly with a real tombstone and last_abnormal_exit.log.
+static bool AndroidUnhandledFaultHandler(rex::arch::Exception* ex, void* /*data*/) {
+  static std::atomic<int> s_reports{0};
+  const int rep = s_reports.fetch_add(1, std::memory_order_relaxed);
+  if (rep < 3 && ex) {
+    uint64_t pc = 0;
+    uint64_t lr = 0;
+    const auto* tc = ex->thread_context();
+#if defined(__aarch64__)
+    if (tc) {
+      pc = tc->pc;
+      lr = tc->x[30];
+    }
+#endif
+    auto fmt_sym = [](uint64_t addr, char* out, size_t out_sz) {
+      Dl_info info{};
+      if (addr && dladdr(reinterpret_cast<void*>(addr), &info) && info.dli_fname) {
+        const char* base_name = strrchr(info.dli_fname, '/');
+        base_name = base_name ? base_name + 1 : info.dli_fname;
+        const unsigned long long off =
+            static_cast<unsigned long long>(addr - reinterpret_cast<uintptr_t>(info.dli_fbase));
+        snprintf(out, out_sz, "%s+0x%llx%s%s", base_name, off,
+                 info.dli_sname ? " " : "", info.dli_sname ? info.dli_sname : "");
+      } else {
+        snprintf(out, out_sz, "0x%llx", static_cast<unsigned long long>(addr));
+      }
+    };
+    char pc_buf[192];
+    char lr_buf[192];
+    fmt_sym(pc, pc_buf, sizeof(pc_buf));
+    fmt_sym(lr & 0x7FFFFFFFFFULL, lr_buf, sizeof(lr_buf));
+
+    char guest_buf[256] = "guest=none";
+    if (auto* ts = rex::runtime::ThreadState::Get()) {
+      if (const auto* gctx = ts->context()) {
+        snprintf(guest_buf, sizeof(guest_buf),
+                 "guest lr=0x%08X ctr=0x%08X sp=0x%08X r3=0x%08X r4=0x%08X r5=0x%08X r6=0x%08X r31=0x%08X",
+                 static_cast<uint32_t>(gctx->lr), gctx->ctr.u32, gctx->r1.u32,
+                 gctx->r3.u32, gctx->r4.u32, gctx->r5.u32, gctx->r6.u32, gctx->r31.u32);
+      }
+    }
+
+    const int code = static_cast<int>(ex->code());
+    const int op = static_cast<int>(ex->access_violation_operation());
+    const unsigned long long fault_addr = static_cast<unsigned long long>(ex->fault_address());
+    __android_log_print(ANDROID_LOG_ERROR, "DantesFault",
+                        "UNHANDLED FAULT code=%d op=%d addr=0x%016llX pc=%s lr=%s %s",
+                        code, op, fault_addr, pc_buf, lr_buf, guest_buf);
+
+    if (g_fault_log_path[0] != '\0') {
+      int fd = ::open(g_fault_log_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+      if (fd >= 0) {
+        char line[768];
+        int n = snprintf(line, sizeof(line),
+                         "UNHANDLED FAULT code=%d op=%d addr=0x%016llX pc=%s lr=%s %s\n",
+                         code, op, fault_addr, pc_buf, lr_buf, guest_buf);
+        if (n > 0) {
+          const size_t to_write =
+              static_cast<size_t>(n) < sizeof(line) ? static_cast<size_t>(n) : sizeof(line) - 1;
+          (void)::write(fd, line, to_write);
+        }
+        ::close(fd);
+      }
+    }
+  }
+
+  // Restore SIG_DFL so re-executing the faulting instruction generates a clean
+  // crash/tombstone instead of hanging forever at 0 FPS / 100% CPU.
+  struct sigaction sa{};
+  sa.sa_handler = SIG_DFL;
+  sigemptyset(&sa.sa_mask);
+  sigaction(SIGSEGV, &sa, nullptr);
+  sigaction(SIGILL, &sa, nullptr);
+  return false;
+}
+
 // Dedicated 2nd Vulkan queue state for non-blocking Android BufferQueue presentation.
 static_assert(sizeof(rex::ui::vulkan::VulkanDevice::QueueFamily) == 0x20,
               "VulkanDevice::QueueFamily ABI mismatch with librexruntimerd.so");
@@ -1065,32 +1328,68 @@ static bool HookedRexProtect(void* base_address,
       }
     }
   }
+  // Ordering eliminates concurrent write-watch races:
+  // - Tightening (kNoAccess / kReadOnly / kExecuteReadOnly): publish tighter state
+  //   BEFORE mprotect so a concurrent fault never sees stale kReadWrite.
+  // - Loosening (kReadWrite / kExecuteReadWrite): publish looser state AFTER
+  //   mprotect succeeds so a concurrent fault never skips unprotection early.
+  const bool tightening = (access == rex::memory::PageAccess::kNoAccess ||
+                           access == rex::memory::PageAccess::kReadOnly ||
+                           access == rex::memory::PageAccess::kExecuteReadOnly);
+  if (tightening) {
+    ShadowSet(base_address, length, static_cast<uint8_t>(access));
+  }
   const bool ok = g_real_rex_protect(base_address, length, access, out_old_access);
-  ShadowSet(base_address, length, ok ? static_cast<uint8_t>(access) : kShadowUnknown);
+  if (tightening) {
+    if (!ok) {
+      ShadowSet(base_address, length, kShadowUnknown);
+    }
+  } else {
+    ShadowSet(base_address, length, ok ? static_cast<uint8_t>(access) : kShadowUnknown);
+  }
   return ok;
 }
 
 static bool HookedRexQueryProtect(void* base_address,
                                   size_t& length,
                                   rex::memory::PageAccess& access_out) {
-  size_t run = 0;
-  if (ShadowGet(base_address, access_out, &run)) {
-    length = run;
-    g_shadow_hits.fetch_add(1, std::memory_order_relaxed);
-    return true;
+  static thread_local uintptr_t t_last_page = 0;
+  static thread_local uint32_t t_page_repeats = 0;
+  const uintptr_t cur_page = reinterpret_cast<uintptr_t>(base_address) & ~uintptr_t(4095);
+  if (cur_page == t_last_page) {
+    if (t_page_repeats < 1000u) ++t_page_repeats;
+  } else {
+    t_last_page = cur_page;
+    t_page_repeats = 1u;
+  }
+
+  // If the same page faults/queries >= 3 times consecutively, never trust a
+  // potentially stale shadow entry — refresh directly from the kernel (/proc/self/maps)
+  // so a shadow mismatch can never cause an infinite 0-FPS re-fault loop.
+  if (t_page_repeats < 3u) {
+    size_t run = 0;
+    if (ShadowGet(base_address, access_out, &run)) {
+      length = run;
+      g_shadow_hits.fetch_add(1, std::memory_order_relaxed);
+      return true;
+    }
   }
   g_shadow_misses.fetch_add(1, std::memory_order_relaxed);
   const uint32_t m = g_shadow_miss_logs.fetch_add(1, std::memory_order_relaxed);
   if (m < 4u) {
     __android_log_print(ANDROID_LOG_INFO, "DantesMemShadow",
-                        "QueryProtect miss #%u: addr=%p arenas=%u",
-                        m, base_address,
+                        "QueryProtect kernel refresh #%u: addr=%p repeats=%u arenas=%u",
+                        m, base_address, t_page_repeats,
                         g_shadow_arena_count.load(std::memory_order_relaxed));
   }
   if (!g_real_rex_query_protect) return false;
   const bool ok = g_real_rex_query_protect(base_address, length, access_out);
   if (ok && length > 0) {
-    ShadowFillUnknown(base_address, length, static_cast<uint8_t>(access_out));
+    if (t_page_repeats >= 3u) {
+      ShadowSet(base_address, std::min<size_t>(length, 4096u), static_cast<uint8_t>(access_out));
+    } else {
+      ShadowFillUnknown(base_address, length, static_cast<uint8_t>(access_out));
+    }
   }
   return ok;
 }
@@ -2885,6 +3184,8 @@ static uint64_t g_fuse_fd_gen = 0;
 static uint64_t g_fuse_lru_tick = 0;
 static std::atomic<uint64_t> g_fuse_hits{0};
 static std::atomic<uint64_t> g_fuse_misses{0};
+static std::atomic<uint64_t> g_fuse_retries{0};
+static std::atomic<uint64_t> g_fuse_io_errors{0};
 static std::atomic<uint64_t> g_fuse_bytes_ram{0};
 static std::atomic<int64_t> g_fuse_last_log_ns{0};
 
@@ -3025,21 +3326,13 @@ static ssize_t HookedRuntimePreadChk(int fd, void* buf, size_t count,
   }
 
   FuseFdMeta meta{};
-  {
-    std::lock_guard<std::mutex> lk(g_fuse_cache_mutex);
-    meta = g_fuse_fds[fd];
-  }
-  if (!meta.active || offset >= meta.file_size) {
-    return g_real_pread_chk(fd, buf, count, offset, buf_size);
-  }
-
   static thread_local std::unique_ptr<uint8_t[]> t_fuse_stage;
   uint8_t* dst = reinterpret_cast<uint8_t*>(buf);
   size_t remaining = count;
   off_t cur_off = offset;
   size_t total_read = 0;
 
-  while (remaining > 0) {
+  while (remaining && (!total_read || cur_off < meta.file_size)) {
     const uint64_t blk_idx = static_cast<uint64_t>(cur_off) / kFuseBlockSize;
     const size_t blk_off = static_cast<size_t>(static_cast<uint64_t>(cur_off) % kFuseBlockSize);
     const size_t want = std::min(remaining, kFuseBlockSize - blk_off);
@@ -3049,7 +3342,16 @@ static ssize_t HookedRuntimePreadChk(int fd, void* buf, size_t count,
     const uint8_t* hit_src = nullptr;
     size_t hit_valid_bytes = 0;
     {
-      std::lock_guard<std::mutex> lk(g_fuse_cache_mutex);
+      // Snapshot the descriptor and pin the first block under the same lock.
+      // No caller-buffer access, allocation or filesystem I/O under this lock.
+      std::unique_lock<std::mutex> lk(g_fuse_cache_mutex);
+      if (!total_read) {
+        meta = g_fuse_fds[fd];
+        if (!meta.active || offset >= meta.file_size) {
+          lk.unlock();
+          return g_real_pread_chk(fd, buf, count, offset, buf_size);
+        }
+      }
       for (size_t i = 0; i < kFuseCacheSlots; ++i) {
         FuseBlockSlot& s = g_fuse_blocks[i];
         if (s.valid && s.dev == meta.dev && s.ino == meta.ino && s.block_idx == blk_idx) {
@@ -3086,26 +3388,39 @@ static ssize_t HookedRuntimePreadChk(int fd, void* buf, size_t count,
 
     // 2. Cache miss: perform aligned 512 KB FUSE read COMPLETELY OUTSIDE any mutex.
     if (!t_fuse_stage) {
-      t_fuse_stage.reset(new uint8_t[kFuseBlockSize]);
+      t_fuse_stage.reset(new (std::nothrow) uint8_t[kFuseBlockSize]);
+      if (!t_fuse_stage) {
+        ssize_t direct;
+        do {
+          direct = g_real_pread_chk(fd, dst, remaining, cur_off, remaining);
+        } while (direct < 0 && errno == EINTR);
+        if (direct <= 0) return total_read ? static_cast<ssize_t>(total_read) : direct;
+        return static_cast<ssize_t>(total_read) + direct;
+      }
     }
     const off_t blk_base = static_cast<off_t>(blk_idx * kFuseBlockSize);
+    const size_t expected = std::min<size_t>(kFuseBlockSize, meta.file_size - blk_base);
     size_t filled = 0;
-    while (filled < kFuseBlockSize) {
+    while (filled < expected) {
       const ssize_t r = g_real_pread_chk(fd,
                                          t_fuse_stage.get() + filled,
-                                         kFuseBlockSize - filled,
+                                         expected - filled,
                                          blk_base + static_cast<off_t>(filled),
                                          static_cast<size_t>(-1));
-      if (r < 0) {
-        if (errno == EINTR) continue;
-        if (total_read > 0) {
-          MaybeLogFuseCacheStats();
-          return static_cast<ssize_t>(total_read);
+      if (r < 0 && errno == EINTR) continue;
+      if (r <= 0) {
+        // A short read in the speculative tail must not poison the LRU or turn
+        // the requested range into EOF. Retry just the caller's original bytes.
+        g_fuse_retries.fetch_add(1, std::memory_order_relaxed);
+        ssize_t direct;
+        do {
+          direct = g_real_pread_chk(fd, dst, remaining, cur_off, remaining);
+        } while (direct < 0 && errno == EINTR);
+        if (direct <= 0) {
+          g_fuse_io_errors.fetch_add(1, std::memory_order_relaxed);
+          return total_read ? static_cast<ssize_t>(total_read) : direct;
         }
-        return r;
-      }
-      if (r == 0) {
-        break;  // EOF
+        return static_cast<ssize_t>(total_read) + direct;
       }
       filled += static_cast<size_t>(r);
     }
@@ -3145,9 +3460,8 @@ static ssize_t HookedRuntimePreadChk(int fd, void* buf, size_t count,
         }
         if (!already_cached && victim >= 0) {
           FuseBlockSlot& slot = g_fuse_blocks[victim];
-          if (!slot.data) {
-            slot.data.reset(new uint8_t[kFuseBlockSize]);
-          }
+          // A previously empty slot leaves a null TLS buffer. Allocate lazily
+          // on the next miss, outside the lock, instead of on every first fill.
           slot.data.swap(t_fuse_stage);
           slot.dev = meta.dev;
           slot.ino = meta.ino;
@@ -3227,6 +3541,11 @@ struct LibraryGotSlots {
   void** got_rex_map_file_view = nullptr;
   void** got_rex_unmap_file_view = nullptr;
   void** got_vk_device_create_if_supported = nullptr;
+  void** got_htg_xget_language = nullptr;
+  void** got_htg_ke_wait_single = nullptr;
+  void** got_htg_ke_wait_multiple = nullptr;
+  void** got_htg_nt_wait_multiple_ex = nullptr;
+  void** vtbl_xlivebase_dispatch_sync = nullptr;
 };
 
 static void ScanLibraryGot(const struct dl_phdr_info* info, LibraryGotSlots& out_slots) {
@@ -3406,6 +3725,26 @@ static void ScanLibraryGot(const struct dl_phdr_info* info, LibraryGotSlots& out
                         "_ZN3rex2ui6vulkan12VulkanDevice17CreateIfSupportedEPKNS1_14VulkanInstanceEP18VkPhysicalDevice_Tbb") == 0 &&
                  !out_slots.got_vk_device_create_if_supported) {
         out_slots.got_vk_device_create_if_supported = slot;
+      } else if (strcmp(sym_name,
+                        "_ZN3rex3ppc19HostToGuestFunctionITnDaXadL_ZNS_6kernel3xam18XGetLanguage_entryEvEEEEvR10PPCContextPh") == 0 &&
+                 !out_slots.got_htg_xget_language) {
+        out_slots.got_htg_xget_language = slot;
+      } else if (strcmp(sym_name,
+                        "_ZN3rex3ppc19HostToGuestFunctionITnDaXadL_ZNS_6kernel8xboxkrnl27KeWaitForSingleObject_entryENS_9MappedPtrIvEEjjjNS4_INS_12endian_storeImLNSt6__ndk16endianE64206EEEEEEEEEvR10PPCContextPh") == 0 &&
+                 !out_slots.got_htg_ke_wait_single) {
+        out_slots.got_htg_ke_wait_single = slot;
+      } else if (strcmp(sym_name,
+                        "_ZN3rex3ppc19HostToGuestFunctionITnDaXadL_ZNS_6kernel8xboxkrnl30KeWaitForMultipleObjects_entryEjNS_9MappedPtrINS_12endian_storeIjLNSt6__ndk16endianE64206EEEEEjjjjNS4_INS5_ImLS7_64206EEEEENS4_IvEEEEEEvR10PPCContextPh") == 0 &&
+                 !out_slots.got_htg_ke_wait_multiple) {
+        out_slots.got_htg_ke_wait_multiple = slot;
+      } else if (strcmp(sym_name,
+                        "_ZN3rex3ppc19HostToGuestFunctionITnDaXadL_ZNS_6kernel8xboxkrnl32NtWaitForMultipleObjectsEx_entryEjNS_9MappedPtrINS_12endian_storeIjLNSt6__ndk16endianE64206EEEEEjjjNS4_INS5_ImLS7_64206EEEEEEEEEvR10PPCContextPh") == 0 &&
+                 !out_slots.got_htg_nt_wait_multiple_ex) {
+        out_slots.got_htg_nt_wait_multiple_ex = slot;
+      } else if (strcmp(sym_name,
+                        "_ZN3rex6kernel3xam4apps12XLiveBaseApp19DispatchMessageSyncEjjj") == 0 &&
+                 !out_slots.vtbl_xlivebase_dispatch_sync) {
+        out_slots.vtbl_xlivebase_dispatch_sync = slot;
       }
     }
   };
@@ -3431,8 +3770,55 @@ static XenosLoadShaderFn g_real_xenos_load_shader = nullptr;
 static XenosIssueDrawFn g_real_xenos_issue_draw = nullptr;
 static XenosIssueCopyFn g_real_xenos_issue_copy = nullptr;
 
+// These callbacks run on the emulated command processor thread. The SDK owns
+// the processor, its register file and the memory mapping for the whole run.
+static std::atomic<rex::graphics::GraphicsSystem*> g_movie_graphics{nullptr};
+static dantes::menu::SmokeGuard g_xenos_smoke;
+static uint32_t g_movie_draws = 0, g_movie_copies = 0;
+
+static bool XenosMenuVideo(void* self, uint32_t indices) noexcept {
+  namespace rg = rex::graphics;
+  auto* gfx = g_movie_graphics.load(std::memory_order_acquire);
+  if (!gfx || gfx->command_processor() != self) return false;
+  const auto& regs = *gfx->register_file();
+  const auto mode = regs.Get<rg::reg::RB_MODECONTROL>().edram_mode;
+  if (mode == rg::xenos::EdramMode::kCopy) {
+    ++g_movie_copies;
+    return false;  // Resolves always go through the original command processor.
+  }
+  ++g_movie_draws;
+  if (indices < 3 || indices > 96 || mode != rg::xenos::EdramMode::kColorDepth)
+    return false;
+  const auto* ps = gfx->command_processor()->active_pixel_shader();
+  if (!ps || !ps->is_ucode_analyzed() || ps->memexport_eM_written()) return false;
+  // Unused fetch slots may retain the last video for an entire level. Consult
+  // only the active pixel shader, even when a stale binding looks like smoke.
+  for (const auto& binding : ps->texture_bindings()) {
+    if (binding.fetch_constant >= 32) continue;
+    const auto texture = regs.GetTextureFetch(binding.fetch_constant);
+    if (!dantes::menu::IsLuma(texture) || !gfx->memory()) continue;
+    if (indices > 12) {
+      bool chroma = false;
+      for (const auto& b : ps->texture_bindings()) {
+        if (b.fetch_constant < 32 &&
+            dantes::menu::IsChroma(regs.GetTextureFetch(b.fetch_constant))) {
+          chroma = true;
+          break;
+        }
+      }
+      if (!chroma) continue;
+    }
+    if (dantes::menu::ShouldOmit(g_xenos_smoke, texture, gfx->memory()->physical_membase()))
+      return true;
+  }
+  return false;
+}
+
+
 static void HookedXenosIssueSwap(void* self, uint32_t front_ptr, uint32_t front_w, uint32_t front_h) {
   if (g_xenos_host_rendering_disabled.load(std::memory_order_relaxed)) return;
+  dantes::menu::Finish(g_xenos_smoke, "xenos", g_movie_draws, g_movie_copies);
+  g_movie_draws = g_movie_copies = 0;
   if (g_real_xenos_issue_swap) g_real_xenos_issue_swap(self, front_ptr, front_w, front_h);
 }
 
@@ -3452,6 +3838,7 @@ static void* HookedXenosLoadShader(void* self, uint32_t shader_type, uint32_t gu
 static bool HookedXenosIssueDraw(void* self, uint32_t prim_type, uint32_t index_count,
                                  void* index_buffer_info, bool major_mode_explicit) {
   if (g_xenos_host_rendering_disabled.load(std::memory_order_relaxed)) return true;
+  if (XenosMenuVideo(self, index_count)) return true;
   return g_real_xenos_issue_draw
              ? g_real_xenos_issue_draw(self, prim_type, index_count, index_buffer_info,
                                        major_mode_explicit)
@@ -3593,6 +3980,24 @@ static int DlIteratePatchCallback(struct dl_phdr_info* info, size_t, void*) {
       if (!slots.got_vk_device_create_if_supported) {
         slots.got_vk_device_create_if_supported = reinterpret_cast<void**>(info->dlpi_addr + 0x85ec60);
       }
+      if (!slots.got_htg_xget_language) {
+        slots.got_htg_xget_language = reinterpret_cast<void**>(info->dlpi_addr + 0x8628c8);
+      }
+      if (!slots.got_htg_ke_wait_single) {
+        slots.got_htg_ke_wait_single = reinterpret_cast<void**>(info->dlpi_addr + 0x863f70);
+      }
+      if (!slots.got_htg_ke_wait_multiple) {
+        slots.got_htg_ke_wait_multiple = reinterpret_cast<void**>(info->dlpi_addr + 0x863f80);
+      }
+      if (!slots.got_htg_nt_wait_multiple_ex) {
+        slots.got_htg_nt_wait_multiple_ex = reinterpret_cast<void**>(info->dlpi_addr + 0x863f88);
+      }
+      if (!slots.vtbl_xlivebase_dispatch_sync) {
+        void** cand = reinterpret_cast<void**>(info->dlpi_addr + 0x8378f8);
+        if (*cand == reinterpret_cast<void*>(info->dlpi_addr + 0x63dc18)) {
+          slots.vtbl_xlivebase_dispatch_sync = cand;
+        }
+      }
 
       if (!g_real_xma_context_enable) {
         g_real_xma_context_enable = reinterpret_cast<XmaContextEnableFn>(
@@ -3652,6 +4057,23 @@ static int DlIteratePatchCallback(struct dl_phdr_info* info, size_t, void*) {
       PatchGotSlot(slots.got_vk_device_create_if_supported,
                    (void*)&HookedVulkanDeviceCreateIfSupported,
                    (void**)&g_real_vk_device_create_if_supported);
+      PatchGotSlot(slots.got_htg_xget_language,
+                   (void*)&HookedImpXGetLanguage,
+                   (void**)&g_real_imp_xget_language);
+      PatchGotSlot(slots.got_htg_ke_wait_single,
+                   (void*)&HookedImpKeWaitForSingleObject,
+                   (void**)&g_real_imp_ke_wait_single);
+      PatchGotSlot(slots.got_htg_ke_wait_multiple,
+                   (void*)&HookedImpKeWaitForMultipleObjects,
+                   (void**)&g_real_imp_ke_wait_multiple);
+      PatchGotSlot(slots.got_htg_nt_wait_multiple_ex,
+                   (void*)&HookedImpNtWaitForMultipleObjectsEx,
+                   (void**)&g_real_imp_nt_wait_multiple_ex);
+      if (slots.vtbl_xlivebase_dispatch_sync) {
+        PatchGotSlot(slots.vtbl_xlivebase_dispatch_sync,
+                     (void*)&HookedXLiveBaseDispatchMessageSync,
+                     (void**)&g_real_xlivebase_dispatch_sync);
+      }
       if (slots.got_resolve_indirect) {
         PatchGotSlot(slots.got_resolve_indirect, (void*)&HookedResolveIndirectFunction,
                      (void**)&g_real_resolve_indirect);
@@ -3660,7 +4082,7 @@ static int DlIteratePatchCallback(struct dl_phdr_info* info, size_t, void*) {
         }
       }
       __android_log_print(ANDROID_LOG_INFO, "BionicPthreadFix",
-                          "Patched librexruntimerd.so GOT v13 (wait=%p, sleep=%p, yield=%p, qcb=%p, notify=%p/%p, sdl=%p/%p/%p/%p, pipe=%p, xma=%p[%p/%p], tq=%p/%p/%p, fuse=%p/%p/%p/%p, openf=%p, mem=%p/%p, vkdev=%p)",
+                          "Patched librexruntimerd.so GOT v14 (wait=%p, sleep=%p, yield=%p, qcb=%p, notify=%p/%p, sdl=%p/%p/%p/%p, pipe=%p, xma=%p[%p/%p], tq=%p/%p/%p, fuse=%p/%p/%p/%p, openf=%p, mem=%p/%p, vkdev=%p, imp=%p/%p/%p/%p, xlive=%p)",
                           slots.got_wait_multiple, slots.got_alertable_sleep, slots.got_maybe_yield,
                           slots.got_queue_user_callback, slots.got_cv_notify_all, slots.got_cv_notify_one,
                           slots.got_sdl_open_audio_device_stream, slots.got_sdl_get_audio_device_format,
@@ -3672,7 +4094,10 @@ static int DlIteratePatchCallback(struct dl_phdr_info* info, size_t, void*) {
                           slots.got_disruptor_wait_timed,
                           slots.got_open_2, slots.got_close, slots.got_pread_chk, slots.got_pwrite_chk,
                           slots.got_rex_open_file, slots.got_rex_protect, slots.got_rex_query_protect,
-                          slots.got_vk_device_create_if_supported);
+                          slots.got_vk_device_create_if_supported,
+                          slots.got_htg_xget_language, slots.got_htg_ke_wait_single,
+                          slots.got_htg_ke_wait_multiple, slots.got_htg_nt_wait_multiple_ex,
+                          slots.vtbl_xlivebase_dispatch_sync);
     } else if (is_downpour) {
       if (slots.got_pthread_create) {
         PatchGotSlot(slots.got_pthread_create, (void*)&HookedPthreadCreate, (void**)&g_real_pthread_create);
@@ -3749,7 +4174,7 @@ struct PersistentVkPipelineCacheState {
 };
 
 static PersistentVkPipelineCacheState g_vk_pipeline_cache;
-static std::atomic<uint64_t> g_vk_presents{0};
+static std::atomic<uint64_t> g_vk_presents{0}, g_native_presents{0};
 static std::atomic<uint32_t> g_vk_errors{0};
 static std::atomic<bool> g_present_tracking{false};
 
@@ -6361,7 +6786,11 @@ static void InitPersistentVkPipelineCache(rex::ui::GraphicsProvider* provider,
           (internal_dir && *internal_dir)
               ? std::filesystem::path(internal_dir)
               : std::filesystem::path("/data/user/0/com.dantesinferno.game/files");
+#if defined(DANTES_TU2_BUILD)
+      cache_dir = internal_base / "shader_cache_tu2";
+#else
       cache_dir = internal_base / "shader_cache";
+#endif
     }
   }
   std::error_code ec;
@@ -6443,6 +6872,17 @@ static void InitPersistentVkPipelineCache(rex::ui::GraphicsProvider* provider,
     }
   }
 
+  if (!initial_data.empty()) {
+    VkPhysicalDeviceProperties identity{};
+    if (inst_fns.vkGetPhysicalDeviceProperties && vk_dev->physical_device())
+      inst_fns.vkGetPhysicalDeviceProperties(vk_dev->physical_device(), &identity);
+    if (!identity.vendorID ||
+        !dantes::boot::AcceptBlob(initial_data.data(), initial_data.size(), identity.vendorID,
+                                  identity.deviceID, identity.pipelineCacheUUID)) {
+      initial_data.clear();
+      dantes::WriteBootDiagnosticLine("Vulkan: ignored incompatible pipeline cache");
+    }
+  }
   VkPipelineCacheCreateInfo cache_ci{};
   cache_ci.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
   cache_ci.pNext = nullptr;
@@ -6589,7 +7029,15 @@ bool PresentationActive() noexcept {
          !g_adpf.paused.load(std::memory_order_relaxed);
 }
 
-uint64_t PresentedFrames() noexcept { return g_vk_presents.load(std::memory_order_relaxed); }
+void CountNativeBlit() noexcept { g_native_presents.fetch_add(1, std::memory_order_relaxed); }
+uint64_t PresentedFrames() noexcept {
+  return (IsXenosHostRenderingDisabled() ? g_native_presents : g_vk_presents).load(std::memory_order_relaxed);
+}
+std::string BootCounters() {
+  return fmt::format("io_hit={} io_miss={} io_retry={} io_error={} vb={} submit={}",
+      g_fuse_hits.load(), g_fuse_misses.load(), g_fuse_retries.load(), g_fuse_io_errors.load(),
+      g_gpu_last_vblank_ns.load() != 0, g_last_vk_submit_ns.load() != 0);
+}
 uint32_t SurfaceErrors() noexcept { return g_vk_errors.load(std::memory_order_relaxed); }
 uint64_t CompiledPipelines() noexcept {
   return g_vk_pipeline_cache.pipelines_created.load(std::memory_order_relaxed);
@@ -6604,6 +7052,21 @@ void SetXenosHostRenderingDisabled(bool disabled) noexcept {
 
 bool IsXenosHostRenderingDisabled() noexcept {
   return g_xenos_host_rendering_disabled.load(std::memory_order_relaxed);
+}
+
+void InstallAndroidFaultHandler() noexcept {
+  if (g_fault_handler_installed.exchange(true, std::memory_order_acq_rel)) {
+    return;
+  }
+  const char* cfg_dir = std::getenv("DANTES_CONFIG_DIR");
+  const char* base_dir = (cfg_dir && *cfg_dir)
+                             ? cfg_dir
+                             : "/storage/emulated/0/Android/data/com.dantesinferno.game/files";
+  std::snprintf(g_fault_log_path, sizeof(g_fault_log_path), "%s/logs/last_boot.log", base_dir);
+  rex::arch::ExceptionHandler::Install(&AndroidUnhandledFaultHandler, nullptr);
+  __android_log_print(ANDROID_LOG_INFO, "DantesFault",
+                      "Installed Android unhandled SIGSEGV/SIGILL diagnostic handler -> %s",
+                      g_fault_log_path);
 }
 
 void ObserveAudioCallbackEnter() noexcept {
@@ -8044,6 +8507,13 @@ bool ReXApp::ConstructRuntime(const PathConfig& paths) {
     return false;
   }
 
+#if defined(__ANDROID__)
+  std::string archive_error;
+  if (!dantes::CheckBootArchives(paths.game_data_root, archive_error)) {
+    dantes::SetLastBootError(archive_error);
+    return false;
+  }
+#endif
   game_data_root_ = paths.game_data_root;
   user_data_root_ = paths.user_data_root;
   update_data_root_ = paths.update_data_root;
@@ -8428,22 +8898,61 @@ void ReXApp::LaunchModule() {
 #endif
 
     auto* graphics_system = runtime_->graphics_system();
+#if defined(__ANDROID__)
+    g_movie_graphics.store(static_cast<rex::graphics::GraphicsSystem*>(graphics_system),
+                           std::memory_order_release);
+#endif
     if (graphics_system && !runtime_->cache_root().empty()) {
       uint32_t title_id = runtime_->kernel_state()->title_id();
       if (title_id != 0) {
         REXLOG_INFO("Initializing shader storage for title {:08X}...", title_id);
+#if defined(__ANDROID__)
+        // The SDK waits synchronously for the GPU worker even for an empty cache.
+        // Native has its own PSO store. After an interrupted Xenos replay allow
+        // one cold start without replaying the same failing warm-up.
+        if (!dantes::IsXenosHostRenderingDisabled()) {
+          auto pending = runtime_->cache_root() / "xenos_preload.pending";
+          std::error_code ec;
+          if (std::filesystem::exists(pending, ec)) {
+            std::filesystem::remove(pending, ec);
+            dantes::WriteBootDiagnosticLine("Xenos: previous preload interrupted, cold retry");
+          } else {
+            if (auto* mark = std::fopen(pending.c_str(), "wb")) std::fclose(mark);
+            dantes::WriteBootDiagnosticLine("Xenos: shader preload begin");
+            graphics_system->InitializeShaderStorage(runtime_->cache_root(), title_id, true);
+            std::filesystem::remove(pending, ec);
+            dantes::WriteBootDiagnosticLine("Xenos: shader preload returned");
+          }
+        }
+#else
         graphics_system->InitializeShaderStorage(runtime_->cache_root(), title_id, true);
+#endif
       }
     }
 
     OnPostLaunchModule(main_thread.get());
+#if defined(__ANDROID__)
+    uint32_t previous = 0;
+    const auto resume_status = main_thread->Resume(&previous);
+    dantes::WriteBootDiagnosticLine(fmt::format("Guest resume status={:08X} previous={} backend={}",
+        uint32_t(resume_status), previous, dantes::IsXenosHostRenderingDisabled() ? "dante" : "xenos"));
+    if (resume_status != 0) {
+      dantes::SetLastBootError("Guest thread could not start. See last_boot.log.");
+      app_context().QuitFromUIThread();
+      return;
+    }
+#else
     main_thread->Resume();
+#endif
 
     module_thread_ = std::thread([this, main_thread = std::move(main_thread)]() mutable {
 #if defined(__ANDROID__)
       __android_log_print(ANDROID_LOG_INFO, "DantesLaunch", "module_thread_ waiting for guest thread...");
 #endif
       main_thread->Wait(0, 0, 0, nullptr);
+#if defined(__ANDROID__)
+      dantes::WriteBootDiagnosticLine("Guest main thread exited");
+#endif
       OnGuestThreadExit(main_thread.get());
 #if defined(__ANDROID__)
       __android_log_print(ANDROID_LOG_INFO, "DantesLaunch", "Guest thread exited! Requesting QuitFromUIThread...");
@@ -8607,6 +9116,9 @@ void ReXApp::OnDestroy() {
     window_->RemoveInputListener(this);
     window_->RemoveListener(this);
   }
+#if defined(__ANDROID__)
+  g_movie_graphics.store(nullptr, std::memory_order_release);
+#endif
   runtime_.reset();
   window_.reset();
 }

@@ -4,6 +4,20 @@ All notable releases of the **Dante's Inferno Native Android ARM64 Port** (Launc
 
 ---
 
+## `v1.0.30` · Resource loading, TU2 and Android compatibility
+
+- Batch native tiled texture conversion and reuse a bounded CPU decoding buffer for BC textures. Existing image settings remain in effect. Native Light Effects is optional and trades some detail for lower workload on supported draws.
+- Shorten the asset read cache lock and move buffer allocation outside it for both renderers. Retry interrupted reads and handle incomplete archives.
+- Restore the TU2 call path at `0x8282E980`, add guards for invalid waits and animation data, and record additional startup checkpoints. The launcher checks for both game archives and can retry a failed system Xenos startup with safer settings.
+- Update the stale menu-smoke filter (`SmokeGuard`) to use a per-swapchain/windowed content history across both Native and Xenos. **Known issue ([#6](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/6)):** in real-device testing on POCO F5 Pro, the stuck menu/white smoke screen after loading a save **still persists intermittently**; pressing `START` (pause/upgrades menu) and backing out clears it as a temporary workaround while deeper root-cause investigation continues.
+- Automatically isolate and retire generated internal GPU shader/pipeline caches (`GraphicsCacheEpoch`) on APK reinstall/upgrade or Android OS fingerprint changes before SDL/Vulkan starts, preventing post-upgrade stale-cache black screens while leaving saves (`user_data`), DLC packages, custom drivers, game files, and settings intact.
+- Sample per-draw native diagnostic clocks on 1 in 16 frames (`sample16`) without altering rendering or frame pacing.
+- Add optional content import and removal. Preserve supplied headers and report missing metadata. Base 1.0 DLC costumes were verified on POCO F5 Pro (Beatrice Statues); offline TU2 expansions (*Trials of St. Lucia*, *The Dark Forest*) require TU2 game data and remain pending on-device validation.
+- Consolidate first-launch configuration writes and identify new abnormal-exit logs with `DI30`. Previous `DI29` records remain readable.
+- See [device reports](COMPATIBILITY.md) for verified baseline observations and pending tests. External device reports, the intermittent save-load smoke ([#6](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/6)), translated copies, cinematic frame rates and TU2 expansions remain under investigation or pending device confirmation.
+
+---
+
 ## `v1.0.29` — Optional Native DiligentCore Vulkan Renderer, Multi-Language UI & Community Compatibility Fixes (#1, #3)
 - **APK SHA-256 (`dantes_inferno_arm64.apk`):** `7621c0088be3392a49dd4db008b5c0fa32599deee99b0aa65d85d37dc5f7ab17` (versionCode `29`, matching `v1.0.28` signing certificate for in-place upgrade).
 - **Optional Native Vulkan Renderer (DiligentCore)** *(Settings → Graphics → Native Renderer, requires restart; Xenos remains default)*:

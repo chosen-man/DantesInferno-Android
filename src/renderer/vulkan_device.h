@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <string>
 
 namespace Diligent {
 struct IRenderDevice;
@@ -55,6 +56,7 @@ class VulkanDevice {
 
   Diligent::IRenderDevice* RenderDevice() const;
   Diligent::IDeviceContext* Context() const;
+  std::string CacheIdentity() const;
   uint32_t MaxStorageBufferRange() const;
   uint32_t MaxPerStageStorageBuffers() const;
 

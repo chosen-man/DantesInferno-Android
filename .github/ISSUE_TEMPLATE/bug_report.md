@@ -9,9 +9,14 @@ labels: bug
 - **Device Model / Modelo:**
 - **SoC / GPU:**
 - **Android Version / OS:**
-- **App Version:** `v1.0.28`
-- **GPU Driver:** System Vulkan / Turnip (specify version)
-- **Profile:** Balanced · 720p / Quality · 1080p
+- **App and exact version / Aplicación y versión instalada**
+- **Game revision / Versión del juego**  Base / TU2 / unknown
+- **Game data / Datos**  Original / translated or modified
+- **Renderer / Renderizador**  Native / Xenos
+- **Vulkan driver / Controlador**  System / custom (name and version)
+- **Profile, resolution and FPS cap / Perfil, resolución y límite de FPS**
+- **Light Effects / Efectos ligeros**  On / off
+- **RAM**
 
 ### What Happened? / ¿Qué ocurrió?
 (Describe the exact scene, cutscene, combat area, or action that triggered the issue.)
@@ -23,3 +28,10 @@ labels: bug
 
 ### Logs / Screenshots / Video (Optional)
 (Attach screenshots, a short clip, or `adb logcat` output if available.)
+
+
+### First run and repeat / Primera prueba y repetición
+
+Please compare the same scene after a cold start and on a second pass. Include audio, minimum FPS or the last visible image. Remove private paths and identifiers from logs. Do not attach game or save files.
+
+Compara la misma escena al abrir desde cero y al repetirla. Indica cómo suena, los FPS mínimos o la última imagen visible. Oculta datos privados en los registros. Evita adjuntar el juego o partidas.

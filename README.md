@@ -14,10 +14,10 @@
 
 <p align="center">
   <a href="https://github.com/moralesrenzo31-dot/DantesInferno-Android/releases/latest">
-    <img src="https://img.shields.io/badge/⬇️_Download_Latest_APK-v1.0.29_(ARM64)-B92C20?style=for-the-badge" alt="Download Latest APK" />
+    <img src="https://img.shields.io/badge/⬇️_Download_Latest_APK-v1.0.30_(ARM64)-B92C20?style=for-the-badge" alt="Download Latest APK" />
   </a>
-  <a href="https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/1">
-    <img src="https://img.shields.io/badge/🧪_Report_Your_Device_FPS-Issue_%231-D4A762?style=for-the-badge" alt="Report Your Device FPS" />
+  <a href="https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/new/choose">
+    <img src="https://img.shields.io/badge/🧪_Report_Your_Device_FPS-GitHub-D4A762?style=for-the-badge" alt="Report Your Device FPS" />
   </a>
   <a href="https://github.com/moralesrenzo31-dot/DantesInferno-Android/discussions">
     <img src="https://img.shields.io/badge/💬_Community_Discussions-Join-2F6F4E?style=for-the-badge" alt="Community Discussions" />
@@ -64,6 +64,12 @@ Unlike traditional emulators or JIT runtimes, static recompilation translates th
 
 ---
 
+## ✨ What changed in 1.0.30
+
+Native now converts neighboring texture blocks together and reuses up to 4 MiB of decoding memory on GPUs that need software BC decoding. Both renderers spend less time holding the resource cache lock. TU2 startup, automatic GPU shader-cache rotation on APK/OS updates (without touching saves, DLC or settings), interrupted-launch recovery, and local DLC import/management (Base 1.0 costumes verified on POCO F5 Pro at Beatrice Statues; TU2 expansions require TU2 and are offline-only) have been added. **Known issue ([#6](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/6)):** stuck menu/white smoke after loading a save still reproduces intermittently even with the updated transition filter; pressing `START` then back clears it while root-cause investigation continues.
+
+---
+
 ## ✨ What's New in `v1.0.29`
 
 ### ⚡ Optional Native Vulkan Renderer (DiligentCore) & Frame-Pacing Overhaul
@@ -102,16 +108,11 @@ Switch directly from the launcher in **1 tap**:
 
 ---
 
-## 📱 System Requirements
+## 📱 Install requirements and starting settings
 
-| Requirement | Minimum | Recommended |
-|---|---|---|
-| **OS** | Android 8.0 (API 26) | Android 12–15 (API 31+, ADPF supported) |
-| **Architecture** | 64-bit ARM (`arm64-v8a`) | ARMv8.2-A / ARMv9 (Big + Prime cores) |
-| **SoC** | Snapdragon 865 / 870 / Dimensity 8100 | Snapdragon 8+ Gen 1 / 8 Gen 2 / 8 Gen 3 / 8 Elite |
-| **GPU** | Vulkan 1.1+ (Adreno 6xx / Mali / Xclipse) | Adreno 7xx / 8xx (System Vulkan or Turnip) |
-| **RAM** | 6 GB | 8 GB or higher |
-| **Free Storage** | ~8 GB for your own game backup | UFS 3.0+ internal storage |
+Android 8.0+ (API 26), 64-bit ARM, touchscreen and Vulkan 1.1+. Allow about 8 GB for the game, plus cache and temporary extraction space. 8 GB of RAM or more is preferable. These requirements alone do not predict frame rates.
+
+Start with system Vulkan and 720p. Try 540p on slower devices, or raise the resolution to 1080p once a demanding area runs well. On Mali, test the optional Light Effects setting in Native. Restart and compare. On Adreno, compare a compatible Turnip driver separately.
 
 ---
 
@@ -121,28 +122,19 @@ Switch directly from the launcher in **1 tap**:
 2. **Install the APK** on your Android ARM64 device and grant storage access when prompted.
 3. **Provide your own legal backup** of *Dante's Inferno (Xbox 360)*:
    - Either select your `.iso` file directly from the launcher (instant zero-copy SAF mount / built-in extractor), **or**
-   - Place your extracted game folder (containing `default.xex` and `bigfile0.viv`) in `/sdcard/DantesInferno/game`.
+   - Place your extracted game folder (containing `default.xex`, `bigfile0.viv` and `bigfile1.viv`) in `/sdcard/DantesInferno/game`.
 4. **Choose a profile** (`Balanced · 720p` or `Quality · 1080p`) on the launcher screen and tap **Launch Game**.
 5. **Controls**: full touch HUD (customizable position & scale via `Pause → Edit HUD`), right-half swipe camera, and Bluetooth/USB controller support.
 
 ---
 
-## 💬 Community Feedback & Tested Devices
+## 💬 Community results by device
 
-We need testers across **Snapdragon, Dimensity (Mali), Exynos (Xclipse), and handhelds** (Odin 2, Retroid Pocket 5, tablets, etc.)!
+Earlier reports range from around 7 FPS on a Helio G99 to 60 FPS reported on a Pova 7 Ultra. On the Edge 60 Fusion, 30 FPS in combat dropped to 7–8 during some cutscenes. The POCO X7 Pro and X3 Pro had startup failures. Retests of 1.0.30 are welcome.
 
-| Device | SoC / GPU | Driver | Profile | Status | Notes |
-|---|---|---|---|---|---|
-| **POCO F5 Pro** | Snapdragon 8+ Gen 1 / Adreno 730 | System Vulkan & Turnip | 720p / 1080p | ✅ Playable | Baseline dev device (Android 15 HyperOS, 56.1 FPS avg in 720p Native, 0.0 audio underruns) |
-| **Snapdragon 8 Gen 2 / 3 / Elite** | Adreno 740 / 750 / 830 | System / Turnip | 720p / 1080p | 🧪 Testers wanted | Share your FPS in Issues or Discussions |
-| **Snapdragon 865 / 870 / 7+ Gen 2** | Adreno 650 / 725 | System / Turnip | Balanced · 720p | 🧪 Testers wanted | Share your FPS in Issues or Discussions |
-| **MediaTek Dimensity / Exynos / Tensor** | Mali / Immortalis / Xclipse | System Vulkan | Balanced · 720p | 🧪 Testers wanted | Help verify non-Adreno Vulkan compatibility |
+[See device reports and test settings](COMPATIBILITY.md) · [Report your results](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/new/choose)
 
-If you test it on your phone or tablet, please **[open a Feedback Issue](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/new?template=feedback_report.md)** or post in **[Discussions](https://github.com/moralesrenzo31-dot/DantesInferno-Android/discussions)** (EN / ES / PT / RU) with:
-- **Device model & SoC** (e.g. POCO F5 Pro / Snapdragon 8+ Gen 1)
-- **Android version** & GPU driver (**System Vulkan** vs **Turnip**)
-- **Profile tested** (`Balanced · 720p` or `Quality · 1080p`)
-- **Average FPS / drops / audio / HUD ergonomics / bugs**
+Include the phone, Android version, driver, Base or TU2, renderer, resolution, frame cap and scene. Report cold and warm runs separately.
 
 ---
 

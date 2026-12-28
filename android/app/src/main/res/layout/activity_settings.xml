@@ -483,6 +483,24 @@
                         android:textColor="#A89884"
                         android:textSize="11sp" />
 
+                    <androidx.appcompat.widget.SwitchCompat
+                        android:id="@+id/switch_low_end_effects"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/label_low_end_effects"
+                        android:textColor="#F4E7D1"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:layout_marginBottom="8dp"
+                        android:text="@string/desc_low_end_effects"
+                        android:textColor="#A89884"
+                        android:textSize="11sp" />
+
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -813,13 +831,110 @@
                 </LinearLayout>
             </LinearLayout>
 
-            <!-- PAGE 4: STORAGE & SHADER CACHE -->
+            <!-- PAGE 4: STORAGE, DLC & SHADER CACHE -->
             <LinearLayout
                 android:id="@+id/page_storage"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
                 android:visibility="gone">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="5dp"
+                    android:letterSpacing="0.08"
+                    android:text="@string/section_dlc_content"
+                    android:textColor="#D4A762"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="14dp"
+                    android:background="@drawable/bg_card_dark"
+                    android:orientation="vertical"
+                    android:padding="12dp">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/label_dlc_packs"
+                        android:textColor="#F4E7D1"
+                        android:textSize="12.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="3dp"
+                        android:text="@string/desc_dlc_packs"
+                        android:textColor="#A89884"
+                        android:textSize="10.5sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_editor_dark"
+                        android:orientation="vertical"
+                        android:padding="8dp">
+
+                        <TextView
+                            android:id="@+id/tv_dlc_status"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/dlc_status_none"
+                            android:textColor="#8B949E"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tv_dlc_compat_note"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:text="@string/dlc_compat_tu2_note"
+                            android:textColor="#C9A86A"
+                            android:textSize="10sp" />
+                    </LinearLayout>
+
+                    <Button
+                        android:id="@+id/btn_install_dlc_file"
+                        android:layout_width="match_parent"
+                        android:layout_height="38dp"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/inferno_action"
+                        android:text="@string/btn_install_dlc_file"
+                        android:textAllCaps="false"
+                        android:textColor="#F4E7D1"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <Button
+                        android:id="@+id/btn_install_dlc_folder"
+                        android:layout_width="match_parent"
+                        android:layout_height="36dp"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/inferno_action"
+                        android:text="@string/btn_install_dlc_folder"
+                        android:textAllCaps="false"
+                        android:textColor="#D4A762"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+
+                    <Button
+                        android:id="@+id/btn_manage_dlcs"
+                        android:layout_width="match_parent"
+                        android:layout_height="34dp"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/inferno_action"
+                        android:text="@string/btn_manage_dlcs"
+                        android:textAllCaps="false"
+                        android:textColor="#B8A387"
+                        android:textSize="11sp" />
+                </LinearLayout>
 
                 <TextView
                     android:layout_width="wrap_content"

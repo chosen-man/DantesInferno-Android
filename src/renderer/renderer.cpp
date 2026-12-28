@@ -52,6 +52,8 @@
 #include <unistd.h>
 namespace dantes {
 void NotifyNativeFramePresented() noexcept;
+void CountNativeBlit() noexcept;
+void WriteBootDiagnosticLine(const std::string& line);
 void ReportHudSceneFrame(uint32_t draws, bool fullscreen_video) noexcept;
 }  // namespace dantes
 #endif
@@ -229,7 +231,7 @@ struct ResolveTarget {
   // Depth resolves (k_24_8) the game also samples as k_8_8_8_8: the guest
   // memory holds the raw D24S8 words, so those reads get this RGBA8 copy
   // (R = stencil, G / B / A = depth bits 0:7 / 8:15 / 16:23).
-  bool depth_bits_wanted = false;
+  uint64_t depth_bits_last_used_frame = UINT64_MAX;
   dl::RefCntAutoPtr<dl::ITexture> depth_bits;
 };
 
@@ -1358,7 +1360,12 @@ void SubmitDraw(uint32_t dev, uint32_t initiator, uint32_t dma_base, uint32_t dm
   using Clock = std::chrono::steady_clock;
   // AfterDraw and AfterEndVertices already waited before acquiring g_mutex.
   ++g_swap_draws;
-  const auto t0 = Clock::now();
+  // Same sampling interval as DrawRenderer. No change to FPS or slow-frame reporting.
+  const bool measure = (g_frame & 15u) == 0;
+  const auto sample_clock = [measure]() {
+    return measure ? Clock::now() : Clock::time_point{};
+  };
+  const auto t0 = sample_clock();
   // Avoid an extra packed snapshot and scatter copy for every draw.
   CaptureDrawRegisters(dev, base, g_register_file->values);
   g_register_file->values[rex::graphics::XE_GPU_REG_VGT_DRAW_INITIATOR] = initiator;
@@ -1380,16 +1387,16 @@ void SubmitDraw(uint32_t dev, uint32_t initiator, uint32_t dma_base, uint32_t dm
     g_register_file->values[fetch] = GpuAddress(inline_draw->data) | 3;
     g_register_file->values[fetch + 1] = (words << 2) | 2;  // k8in32
   }
-  const auto t1 = Clock::now();
+  const auto t1 = sample_clock();
   TranslatedShaders shaders;
   if (!g_shader_cache->Prepare(*g_register_file, VertexShaderCode(base, dev),
                                PixelShaderCode(base, dev), shaders)) {
     g_prof_state_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
-    g_prof_shader_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - t1).count());
+    g_prof_shader_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(sample_clock() - t1).count());
     ++g_draws_without_shaders;
     return;
   }
-  const auto t2 = Clock::now();
+  const auto t2 = sample_clock();
   g_prof_state_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
   g_prof_shader_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t2 - t1).count());
   g_draw_renderer->Draw(*g_register_file, shaders, BoundTargets(base, dev), base, g_log_this_frame,
@@ -1663,16 +1670,22 @@ void SavePsoCacheAsyncLocked(bool checkpoint = false) {
   }
 }
 
-void CreatePsoCache(const std::filesystem::path& path) {
+void CreatePsoCache(const std::filesystem::path& path, const std::filesystem::path& previous) {
   g_pso_cache_path = path;
   std::vector<uint8_t> data;
-  if (std::FILE* f = path_util::Open(path, "rb")) {
+  std::error_code ec;
+  const auto& input = !g_safe_start && !std::filesystem::exists(path, ec) ? previous : path;
+  if (std::FILE* f = g_safe_start ? nullptr : path_util::Open(input, "rb")) {
     std::fseek(f, 0, SEEK_END);
     long size = std::ftell(f);
     std::fseek(f, 0, SEEK_SET);
-    if (size > 0) {
-      data.resize(size_t(size));
-      data.resize(std::fread(data.data(), 1, data.size(), f));
+    if (size > 32 && size <= (128L << 20)) {
+      try {
+        data.resize(size_t(size));
+        if (std::fread(data.data(), 1, data.size(), f) != data.size()) data.clear();
+      } catch (...) {
+        data.clear();
+      }
     }
     std::fclose(f);
   }
@@ -1728,9 +1741,13 @@ void StartPrecompile() {
   c.thread = std::thread([variants = std::move(variants), targets] {
     Precompile& c = g_precompile;
     int32_t forced = REXCVAR_GET(dante_precompile_threads);
-    uint32_t threads = forced > 0  ? uint32_t(forced)
-                       : g_safe_start ? 1u
-                                      : std::max(1u, std::thread::hardware_concurrency() - 1);
+    const unsigned cores = std::thread::hardware_concurrency();
+    uint32_t threads = forced > 0 ? uint32_t(forced) : (cores > 1 ? cores - 1 : 1u);
+#if defined(__ANDROID__)
+    // Limit simultaneous driver compilers, especially during cold starts on Mali.
+    threads = std::min(threads, 4u);
+#endif
+    if (g_safe_start) threads = 1;
     std::atomic<bool> working{true};
     std::thread work([&] {
       g_shader_cache->Precompile(g_pipeline_storage->shaders(), variants, threads, c.cancel,
@@ -1751,6 +1768,10 @@ void StartPrecompile() {
                 c.shaders_total, c.pipelines_total, seconds, threads,
                 c.cancel ? " (cancelled)" : "");
     if (!c.cancel) SavePsoCache();
+#if defined(__ANDROID__)
+    dantes::WriteBootDiagnosticLine(fmt::format("Native warmup returned ms={} pipelines={} cancelled={}",
+        int(seconds * 1000), c.pipelines_done.load(), c.cancel.load()));
+#endif
     std::function<void()> on_finished;
     {
       std::lock_guard lock(c.mutex);
@@ -1872,7 +1893,7 @@ bool Start(rex::ui::Window* window, const std::filesystem::path& cache_dir, std:
         it = g_resolve_targets.find(ResolveTargetKey{
             address, width, height, uint32_t(rex::graphics::xenos::TextureFormat::k_24_8)});
         if (it == g_resolve_targets.end()) return nullptr;
-        it->second.depth_bits_wanted = true;
+        it->second.depth_bits_last_used_frame = g_frame;
         rb_swap = false;
         return it->second.depth_bits.RawPtr();
       });
@@ -1899,7 +1920,7 @@ bool Start(rex::ui::Window* window, const std::filesystem::path& cache_dir, std:
     if (g_safe_start) {
       REXLOG_WARN(
           "DanteDevice: the previous start did not reach gameplay; starting without the Vulkan "
-          "pipeline cache and precompiling on one thread");
+          "pipeline cache and compiling on demand");
     }
     if (std::FILE* f = path_util::Open(g_startup_marker, "wb")) std::fclose(f);
     // The list installed with the game, then what this player's runs added.
@@ -1908,15 +1929,20 @@ bool Start(rex::ui::Window* window, const std::filesystem::path& cache_dir, std:
                                           rex::filesystem::GetExecutableFolder() / kShippedList);
     g_shader_cache->SetStorage(g_pipeline_storage.get());
     g_draw_renderer->SetStorage(g_pipeline_storage.get());
-    const auto pso_cache_file = cache_dir / "dante" /
+    const auto previous_cache_file = cache_dir / "dante" /
                                 fmt::format("vulkan_pipeline_cache_sb{}_dyn{}_v4.bin", sb_count,
                                             int(enable_dyn_vtx));
+    // PSO binaries are driver-specific. Keep the old file as a read-only seed
+    // (Diligent verifies its header); share only the portable draw descriptions.
+    auto pso_cache_file = previous_cache_file;
+    const auto identity = g_device->CacheIdentity();
+    if (!identity.empty()) pso_cache_file += "." + identity;
     if (g_safe_start) {
       auto old_cache = pso_cache_file;
       old_cache += ".old";
       std::filesystem::rename(pso_cache_file, old_cache, ec);
     }
-    CreatePsoCache(pso_cache_file);
+    CreatePsoCache(pso_cache_file, previous_cache_file);
     g_draw_renderer->SetPipelineCache(g_pso_cache);
 #if defined(__ANDROID__)
     __android_log_print(ANDROID_LOG_INFO, "DantesNative",
@@ -1929,7 +1955,15 @@ bool Start(rex::ui::Window* window, const std::filesystem::path& cache_dir, std:
   g_frame = 0;
   REXLOG_INFO("DanteDevice: presenting on the game window (SDK presenter detached)");
   if (auto logger = rex::GetLogger()) logger->flush();
+#if defined(__ANDROID__)
+  // A failed warm-up must not be repeated unconditionally before the first draw.
+  dantes::WriteBootDiagnosticLine(fmt::format("Native warmup safe={} stored={} shaders={}",
+      g_safe_start, g_pipeline_storage ? g_pipeline_storage->pipelines().size() : 0,
+      g_pipeline_storage ? g_pipeline_storage->shaders().size() : 0));
+  if (!g_safe_start) StartPrecompile();
+#else
   StartPrecompile();
+#endif
   return true;
 }
 
@@ -2277,7 +2311,10 @@ void AfterResolve(const CallArgs& a, const uint8_t* base, uint8_t clear_stencil)
         if (g_texture_cache) g_texture_cache->NotifyResolve();
         result = "depth-copied";
         ++g_resolve_depth;
-        if (t->depth_bits_wanted && !rt->guest_float_depth) {
+        const bool depth_bits_active =
+            t->depth_bits_last_used_frame != UINT64_MAX &&
+            g_frame <= t->depth_bits_last_used_frame + 60u;
+        if (depth_bits_active && !rt->guest_float_depth) {
           const auto& desc = t->texture->GetDesc();
           if (!t->depth_bits) {
             dl::TextureDesc bits;
@@ -2646,6 +2683,8 @@ void AfterSwap(const CallArgs& a, const uint8_t* base, bool log_next_frame) {
     static uint32_t s_hb_draws = 0;
     static uint32_t s_hb_resolves = 0;
     static uint32_t s_hb_found = 0;
+    static uint32_t timed_frames = 0;
+    if ((g_frame & 15u) == 0) ++timed_frames;
     ++s_hb_frames;
     s_hb_draws += g_swap_draws;
     s_hb_resolves += g_swap_resolves;
@@ -2662,12 +2701,14 @@ void AfterSwap(const CallArgs& a, const uint8_t* base, bool log_next_frame) {
       const auto dt_ns = g_draw_renderer ? g_draw_renderer->TakeStageTimersNs()
                                          : DrawRenderer::StageTimersNs{};
       const double denom = s_hb_frames ? (double(s_hb_frames) * 1e6) : 1e6;
-      const double ms_st = g_prof_state_ns / denom;
-      const double ms_sh = g_prof_shader_ns / denom;
-      const double ms_up = dt_ns.upload_ns / denom;
-      const double ms_ix = dt_ns.index_ns / denom;
-      const double ms_tx = dt_ns.texture_ns / denom;
-      const double ms_vk = dt_ns.vk_draw_ns / denom;
+      const double sample_ns = double(timed_frames ? timed_frames : 1u) * 1e6;
+      timed_frames = 0;
+      const double ms_st = g_prof_state_ns / sample_ns;
+      const double ms_sh = g_prof_shader_ns / sample_ns;
+      const double ms_up = dt_ns.upload_ns / sample_ns;
+      const double ms_ix = dt_ns.index_ns / sample_ns;
+      const double ms_tx = dt_ns.texture_ns / sample_ns;
+      const double ms_vk = dt_ns.vk_draw_ns / sample_ns;
       const double ms_rs = g_prof_resolve_ns / denom;
       const double ms_sw = g_prof_swap_ns / denom;
       g_prof_state_ns = g_prof_shader_ns = g_prof_resolve_ns = g_prof_swap_ns = 0;
@@ -2675,7 +2716,7 @@ void AfterSwap(const CallArgs& a, const uint8_t* base, bool log_next_frame) {
           ANDROID_LOG_INFO, "DantesNative",
           "SWAP f=%llu fps=%.1f front=0x%08X %ux%u fmt=%u swz=0x%03X rbs=%d found=%u/%u "
           "draws=%.1f/f resolves=%.1f/f rc=%u/%u/%u clr=%u/%u/%u rect=%u/%u rts=%zu resT=%zu pso=%llu noSh=%llu unp=%llu split=%u "
-          "ms/f[st=%.2f sh=%.2f up=%.2f ix=%.2f tx=%.2f vk=%.2f rs=%.2f sw=%.2f] "
+          "sample16 ms/f[st=%.2f sh=%.2f up=%.2f ix=%.2f tx=%.2f vk=%.2f rs=%.2f sw=%.2f] "
           "%s %s %s",
           (unsigned long long)g_frame, fps, address, key.width, key.height, key.guest_format,
           front_swizzle, found ? int(it->second.rb_swap) : -1, s_hb_found, s_hb_frames, avg_draws,
@@ -2704,6 +2745,19 @@ void AfterSwap(const CallArgs& a, const uint8_t* base, bool log_next_frame) {
   {
     const bool frame_had_video = g_draw_renderer && g_draw_renderer->ConsumeVideoFrameDrawn(g_swap_draws, g_swap_resolves);
     dantes::ReportHudSceneFrame(g_swap_draws, frame_had_video && g_swap_draws <= 12u);
+    static auto s_prev_slow_check = std::chrono::steady_clock::now();
+    static uint32_t s_slow_diag_count = 0;
+    const auto now_slow = std::chrono::steady_clock::now();
+    const float frame_ms = std::chrono::duration<float, std::milli>(now_slow - s_prev_slow_check).count();
+    s_prev_slow_check = now_slow;
+    const uint64_t post_ps = g_draw_renderer ? g_draw_renderer->TakeSlowFramePostPsHash() : 0;
+    if (g_frame > 120 && frame_ms > 80.0f && post_ps != 0 && s_slow_diag_count < 4u) {
+      ++s_slow_diag_count;
+      dantes::WriteBootDiagnosticLine(fmt::format(
+          "NATIVE-SLOW f={} ms={:.1f} draws={} resolves={} lowFx={} postDepthPS=0x{:016X}",
+          g_frame, frame_ms, g_swap_draws, g_swap_resolves,
+          int(rex::cvar::Query<bool>("dante_low_end_effects")), post_ps));
+    }
   }
 #endif
   g_swap_draws = g_swap_resolves = g_swap_dest_info_missing = g_swap_new_targets = 0;
@@ -2741,6 +2795,7 @@ void AfterSwap(const CallArgs& a, const uint8_t* base, bool log_next_frame) {
     const bool presented = g_device->PresentTexture(front_view, 0);
 #if defined(__ANDROID__)
     if (presented) {
+      dantes::CountNativeBlit();
       RecordNativePresent(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
           std::chrono::steady_clock::now().time_since_epoch()).count()));
     } else {
@@ -2768,7 +2823,8 @@ void AfterSwap(const CallArgs& a, const uint8_t* base, bool log_next_frame) {
   }
   // Persist new pipelines asynchronously on a low-priority thread (zero flash I/O stalls on render thread).
   if (g_render_stats.pipelines_created != g_pso_cache_saved_pipelines.load(std::memory_order_relaxed) &&
-      std::chrono::steady_clock::now() - g_pso_cache_saved_time > std::chrono::seconds(45)) {
+      std::chrono::steady_clock::now() - g_pso_cache_saved_time >
+          std::chrono::seconds(g_pso_cache_saved_pipelines.load(std::memory_order_relaxed) ? 45 : 12)) {
     SavePsoCacheAsyncLocked(true);
   }
   RequestOverlayFrame();

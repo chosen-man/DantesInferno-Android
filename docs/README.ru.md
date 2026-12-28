@@ -14,10 +14,10 @@
 
 <p align="center">
   <a href="https://github.com/moralesrenzo31-dot/DantesInferno-Android/releases/latest">
-    <img src="https://img.shields.io/badge/⬇️_Скачать_APK-v1.0.29_(ARM64)-B92C20?style=for-the-badge" alt="Скачать APK" />
+    <img src="https://img.shields.io/badge/⬇️_Скачать_APK-v1.0.30_(ARM64)-B92C20?style=for-the-badge" alt="Скачать APK" />
   </a>
-  <a href="https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/1">
-    <img src="https://img.shields.io/badge/🧪_Сообщить_FPS-Issue_%231-D4A762?style=for-the-badge" alt="Сообщить FPS" />
+  <a href="https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/new/choose">
+    <img src="https://img.shields.io/badge/🧪_Сообщить_FPS-GitHub-D4A762?style=for-the-badge" alt="Сообщить FPS" />
   </a>
   <a href="https://github.com/moralesrenzo31-dot/DantesInferno-Android/discussions">
     <img src="https://img.shields.io/badge/💬_Обсуждения-Перейти-2F6F4E?style=for-the-badge" alt="Обсуждения" />
@@ -64,6 +64,12 @@
 
 ---
 
+## ✨ Изменения в версии 1.0.30
+
+Нативный рендерер обрабатывает соседние блоки текстур вместе и повторно использует до 4 МиБ памяти при декодировании текстур BC на ЦП. Оба режима сокращают время блокировки при чтении ресурсов. Улучшены запуск TU2, автоматическое обновление кэшей GPU при установке нового APK или обновлении Android (без удаления сохранений, DLC и настроек), восстановление после сбоя и локальный менеджер DLC (костюмы Base 1.0 проверены на POCO F5 Pro у статуй Беатриче; дополнения TU2 требуют TU2 и работают только офлайн). **Известная проблема ([#6](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/6)):** зависший белый дым/фон меню при загрузке сохранения всё ещё периодически воспроизводится; временное решение — нажать `START` и вернуться назад, пока мы продолжаем искать первопричину.
+
+---
+
 ## ✨ Что нового в `v1.0.29`
 
 ### ⚡ Опциональный нативный рендерер Vulkan (DiligentCore) и плавность кадров
@@ -99,16 +105,11 @@
 
 ---
 
-## 📱 Системные требования
+## 📱 Требования и начальная настройка
 
-| Параметр | Минимум | Рекомендуется |
-|---|---|---|
-| **ОС** | Android 8.0 (API 26) | Android 12–15 (API 31+, поддержка ADPF) |
-| **Архитектура** | ARM 64-bit (`arm64-v8a`) | ARMv8.2-A / ARMv9 |
-| **SoC** | Snapdragon 865 / 870 / Dimensity 8100 | Snapdragon 8+ Gen 1 / 8 Gen 2 / 8 Gen 3 / 8 Elite |
-| **GPU** | Vulkan 1.1+ (Adreno 6xx / Mali / Xclipse) | Adreno 7xx / 8xx (системный Vulkan или Turnip) |
-| **ОЗУ** | 6 ГБ | 8 ГБ и выше |
-| **Память** | ~8 ГБ свободно для вашей копии игры | UFS 3.0+ |
+Android 8.0 и выше (API 26), 64-битный ARM, сенсорный экран и Vulkan 1.1 или выше. Для игры потребуется около 8 ГБ и дополнительное место для кэша и распаковки. Рекомендуется от 8 ГБ ОЗУ. Частота кадров зависит от устройства и сцены.
+
+Начните с системного драйвера Vulkan и 720p. На слабых устройствах попробуйте 540p. Перед переходом на 1080p проверьте сложную сцену. На Mali можно включить лёгкие эффекты в нативном режиме и перезапустить игру. На Adreno можно отдельно проверить совместимый драйвер Turnip.
 
 ---
 
@@ -118,14 +119,18 @@
 2. **Установите APK** на устройство Android ARM64 и выдайте разрешение на доступ к файлам.
 3. **Добавьте собственную легальную копию** *Dante's Inferno (Xbox 360)* отдельно:
    - Выберите `.iso` прямо в лаунчере, **либо**
-   - Поместите распакованную папку игры (`default.xex` и `bigfile0.viv`) в `/sdcard/DantesInferno/game`.
+   - Поместите распакованную папку игры (`default.xex`, `bigfile0.viv` и `bigfile1.viv`) в `/sdcard/DantesInferno/game`.
 4. **Выберите профиль** (`720p` или `1080p`) и нажмите **Запустить игру**.
 
 ---
 
-## 💬 Обратная связь
+## 💬 Отзывы пользователей
 
-Если вы протестировали порт на своём устройстве, **[создайте Issue с отзывом](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/new?template=feedback_report.md)** — укажите модель телефона, процессор (SoC), версию Android, драйвер GPU, выбранный профиль и ваши наблюдения по FPS, звуку и HUD!
+В предыдущих версиях пользователи сообщали о 7 FPS на Helio G99 и 60 FPS на Pova 7 Ultra. На Edge 60 Fusion в бою было 30 FPS, а в некоторых сценах 7–8 FPS. На POCO X7 Pro и X3 Pro наблюдались проблемы с запуском. Нужны повторные тесты версии 1.0.30.
+
+[Устройства и результаты](../COMPATIBILITY.md) · [Отправить отчёт](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/new/choose)
+
+Укажите модель, Android, драйвер, Base или TU2, рендерер, разрешение, ограничение FPS и сцену. Сравните первый и повторный запуск.
 
 ---
 
