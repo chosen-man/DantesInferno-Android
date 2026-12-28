@@ -108,11 +108,21 @@ Switch directly from the launcher in **1 tap**:
 
 ---
 
-## 📱 Install requirements and starting settings
+## 📱 System Requirements
 
-Android 8.0+ (API 26), 64-bit ARM, touchscreen and Vulkan 1.1+. Allow about 8 GB for the game, plus cache and temporary extraction space. 8 GB of RAM or more is preferable. These requirements alone do not predict frame rates.
+> [!WARNING]
+> **Read before downloading:** *Dante's Inferno* is a demanding **Xbox 360** title. **Entry-level / low-end phones (e.g., Helio G99 / Mali-G57) will NOT run the game smoothly** (community reports around **~7 FPS** even when it boots). Even capable mid-range chips can drop FPS during heavy real-time cutscenes. Meeting the minimum specs allows testing, **not** guaranteed 30 or 60 FPS.
 
-Start with system Vulkan and 720p. Try 540p on slower devices, or raise the resolution to 1080p once a demanding area runs well. On Mali, test the optional Light Effects setting in Native. Restart and compare. On Adreno, compare a compatible Turnip driver separately.
+| Requirement | Minimum (Experimental / Testing) | Recommended (Playable 720p–1080p) |
+|---|---|---|
+| **OS** | Android 8.0+ (API 26) | Android 12–15+ (API 31+, ADPF support) |
+| **Architecture** | 64-bit ARM (`arm64-v8a`) + Touchscreen | ARMv8.2-A / ARMv9 (Big + Prime cores) |
+| **SoC / CPU** | Mid-range 64-bit (e.g. Dimensity 7300 / Snapdragon 7+ Gen 2 / 860 class) | Snapdragon 8+ Gen 1 / 8 Gen 2+ or Dimensity 8350+ |
+| **GPU** | Vulkan 1.1+ (Adreno 6xx / Mali-G68 / Mali-G615 MC2) | Adreno 7xx+ or Mali-G615 MC6+ (System Vulkan or Turnip) |
+| **RAM** | 6–8 GB | **8 GB or higher** |
+| **Storage** | ~8 GB for your game copy + extra space for shader cache & extraction | Internal UFS 3.0+ storage |
+
+**Recommended starting settings:** Start with **System Vulkan** at **720p** (try **540p** on slower devices; only move up to **1080p** once a demanding area runs smoothly). On **Mali**, test the optional **Light Effects** toggle in **Native Renderer** and restart to compare. On **Adreno**, compare a compatible Turnip driver separately.
 
 ---
 
@@ -128,13 +138,27 @@ Start with system Vulkan and 720p. Try 540p on slower devices, or raise the reso
 
 ---
 
-## 💬 Community results by device
+## 💬 Tested Devices & Real Community Results
 
-Earlier reports range from around 7 FPS on a Helio G99 to 60 FPS reported on a Pova 7 Ultra. On the Edge 60 Fusion, 30 FPS in combat dropped to 7–8 during some cutscenes. The POCO X7 Pro and X3 Pro had startup failures. Retests of 1.0.30 are welcome.
+Below are **actual test results** from our developer baseline and community issue reports so you can check realistic expectations for your hardware **before downloading**. External devices were tested on earlier builds (`v1.0.28`–`v1.0.29`) and are pending retest on `v1.0.30`.
 
-[See device reports and test settings](COMPATIBILITY.md) · [Report your results](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/new/choose)
+| Device | SoC / GPU | Driver / Renderer | Observed Result (Version) | Status & Notes |
+|---|---|---|---|---|
+| **POCO F5 Pro** | Snapdragon 8+ Gen 1 · Adreno 730 | System Vulkan · Native 720p | **56.1 FPS avg** (42.4 min, 249 s, `v1.0.29`); Base 1.0 DLC costumes verified (`v1.0.30`) | ✅ Developer baseline (save-load smoke `#6` still intermittent; `START` → back clears it) |
+| **Tecno Pova 7 Ultra** | Dimensity 8350 · Mali-G615 MC6 (8 GB) | System Vulkan | **60 FPS reported** (earlier build) | ✅ Playable (pending `v1.0.30` retest · [#8](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/8)) |
+| **Xiaomi Pad 7** | Adreno 732 | Turnip Mr Purple T31v1 / System | **~60 FPS most of the time** w/ Turnip; stutter on System (`v1.0.29`) | ✅ Playable w/ Turnip ([#7](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/7) · pending `v1.0.30`) |
+| **POCO F5** | Snapdragon 7+ Gen 2 · Adreno 725 | Turnip / System | Playable on Base; PT-BR TU2 black screen (`#4`) & menu smoke (`#6`) reported (`v1.0.28–29`) | ⚠️ Playable w/ caveats ([#1](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/1), [#4](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/4), [#6](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/6)) |
+| **Motorola Edge 60 Fusion** | Dimensity 7300 · Mali-G615 MC2 (8 GB) | System Vulkan · Native 720p (30 FPS cap) | **30 FPS stable in combat**, drops to **7–8 FPS** in heavy in-engine cutscenes (`v1.0.29`) | ⚠️ Mid-range Mali ([#15](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/15) · test *Light Effects* in `v1.0.30`) |
+| **Samsung Galaxy M35 5G** | Exynos · Mali-G68 | System Vulkan | Confirmed booting after Mali fix (sustained FPS not measured yet) | 🧪 Boots ([#3](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/3) · gameplay FPS pending) |
+| **Helio G99 device** | MediaTek Helio G99 · Mali-G57 MC2 | System Vulkan | **~7 FPS reported** (community) | ❌ Low-end GPU — not playable smoothly ([#3](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/3)) |
+| **POCO X7 Pro** | Dimensity 8400 Ultra · Mali-G720 MC7 | System / Panfrost (TU2) | Black screen (Xenos) / crash (Native) on `v1.0.29` | 🔧 Under investigation ([#11](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/11) · retest `v1.0.30`) |
+| **POCO X3 Pro** | Snapdragon 860 · Adreno 640 (Android 12) | System / Custom | Stalled after EA logo (System) / black screen (Custom) on `v1.0.29` | 🔧 Under investigation ([#12](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/12) · retest `v1.0.30`) |
+| **Odin 2 Portal** | Snapdragon 8 Gen 2 · Adreno 740 (Android 13) | 720p | Crash during opening cutscene (`v1.0.29`) | 🔧 Under investigation ([#10](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/10) · retest `v1.0.30`) |
+| **Samsung Galaxy M55** | Snapdragon 7 Gen 1 · Adreno 644 (Android 16) | System / Turnip | Crash on launch (`v1.0.28`) | 🔧 Under investigation ([#5](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/5) · retest `v1.0.30`) |
 
-Include the phone, Android version, driver, Base or TU2, renderer, resolution, frame cap and scene. Report cold and warm runs separately.
+[Full device compatibility & test settings](COMPATIBILITY.md) · [Report your device results](https://github.com/moralesrenzo31-dot/DantesInferno-Android/issues/new/choose)
+
+Include your phone model, SoC/GPU, Android version, driver, Base or TU2, renderer, resolution, FPS cap, and scene (cold vs warm run).
 
 ---
 

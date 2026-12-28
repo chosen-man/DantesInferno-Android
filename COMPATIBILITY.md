@@ -2,9 +2,19 @@
 
 [English](README.md) · [Español](docs/README.es.md) · [Português](docs/README.pt.md) · [Русский](docs/README.ru.md)
 
-## Choosing a starting point
+## System requirements & choosing a starting point
 
-The APK targets 64-bit ARM Android (API 26 or later). The manifest also requires a touchscreen and Vulkan 1.1 or later. Plan for the game data (roughly 8 GB), cache growth and any extra space needed while extracting your own backup. 8 GB of RAM or more is preferable. Available memory, GPU driver, game revision, cooling and scene complexity all matter. A successful launch alone cannot establish a minimum chipset or frame rate.
+> [!WARNING]
+> **Low-end GPU notice:** This is an **Xbox 360** static recompilation. Low-end chips (such as **Helio G99 / Mali-G57 MC2**) have only reached around **~7 FPS** in community testing even when they boot, and entry-level devices should not be expected to play smoothly. Meeting minimum requirements does not guarantee 30 or 60 FPS.
+
+| Requirement | Minimum (Experimental / Boot Test) | Recommended (Playable 720p–1080p) |
+|---|---|---|
+| **OS** | Android 8.0+ (API 26) | Android 12–15+ (API 31+, ADPF support) |
+| **Architecture** | 64-bit ARM (`arm64-v8a`) + Touchscreen | ARMv8.2-A / ARMv9 (Big + Prime cores) |
+| **SoC / CPU** | Mid-range 64-bit (Dimensity 7300 / Snapdragon 7+ Gen 2 / 860 class) | Snapdragon 8+ Gen 1 / 8 Gen 2+ or Dimensity 8350+ |
+| **GPU** | Vulkan 1.1+ (Adreno 6xx / Mali-G68 / Mali-G615 MC2) | Adreno 7xx+ or Mali-G615 MC6+ (System Vulkan or Turnip) |
+| **RAM** | 6–8 GB | **8 GB or higher** |
+| **Storage** | ~8 GB for game data + cache & extraction space | Internal UFS 3.0+ |
 
 - Keep your current settings for the first test after updating. Starting with the updated `v1.0.30` build, installing a new APK or receiving an Android OS update automatically retires old generated GPU shader/pipeline caches on first launch without touching saves, user data, DLC packages, custom drivers, or settings. Use the same save, camera path and cutscene, let the phone return to a similar temperature, and repeat once with warm caches.
 - For a first launch, try system Vulkan at 720p. On slower devices try 540p first. Move up to 1080p after testing a demanding scene. If 540p is already selected, try the other renderer before changing the driver.
