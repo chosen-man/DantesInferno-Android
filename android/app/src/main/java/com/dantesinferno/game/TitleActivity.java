@@ -273,7 +273,7 @@ public class TitleActivity extends AppCompatActivity {
                     versionName = pInfo.versionName;
                 }
             } catch (Exception ignored) {}
-            tvSubtitleBadge.setText(getString(R.string.launcher_subtitle_badge, versionName));
+            tvSubtitleBadge.setText(getString(R.string.launcher_subtitle_badge, versionName + " r3"));
         }
 
         if (btnLanguage != null) {
@@ -366,7 +366,9 @@ public class TitleActivity extends AppCompatActivity {
                 String active = sessionEdge > 0 ? sessionEdge + "p" : getString(R.string.native_output);
                 summary = getString(R.string.session_output_pending, active, output, targetFps);
             }
-            tvDriverStatus.setText(summary);
+            int activeMode = MainActivity.activeRenderer();
+            tvDriverStatus.setText(RendererSession.label(this,
+                    activeMode > 0 ? activeMode : RendererSession.mode(this)) + " · " + summary);
             tvDriverStatus.setTextColor(turnip ? 0xFF7EE787 : 0xFFD4A762);
         }
     }

@@ -495,13 +495,56 @@ static void AdpfOnFramePresented() noexcept {
 
 // Linux threads inherit the creator's affinity. Undo a Big-only parent
 // mask for audio, jobs and streaming. Android cpusets still constrain this.
+// A 6+2 SoC has efficiency CPUs at 4 and 5. A fixed mask for the 4+3+1
+// layout would strand the audio mixer there. Only relax that mask when
+// the kernel reports two clear capacity groups. Never poll during frames.
+static bool IsSixPlusTwo(const unsigned* cap) noexcept {
+  unsigned lo = cap[0], hi = cap[0];
+  for (int i = 1; i < 6; ++i) {
+    if (cap[i] < lo) lo = cap[i];
+    if (cap[i] > hi) hi = cap[i];
+  }
+  return lo > 0 && hi * 100ull <= lo * 110ull &&
+         cap[6] * 100ull >= hi * 120ull && cap[7] * 100ull >= hi * 120ull;
+}
+
+static bool FlexibleWorkers() noexcept {
+  static const bool flexible = [] {
+    if (sysconf(_SC_NPROCESSORS_CONF) != 8) return false;
+    unsigned cap[8]{};
+    for (int i = 0; i < 8; ++i) {
+      char path[96];
+      std::snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpu_capacity", i);
+      FILE* f = std::fopen(path, "r");
+      if (!f) return false;
+      const int n = std::fscanf(f, "%u", &cap[i]);
+      std::fclose(f);
+      if (n != 1 || !cap[i]) return false;
+    }
+    const bool detected = IsSixPlusTwo(cap);
+    if (detected) __android_log_print(ANDROID_LOG_INFO, "ThreadPriority",
+        "CPU 6+2 detected: audio, streaming and job masks include both performance CPUs");
+    return detected;
+  }();
+  return flexible;
+}
+
+static int WorkerAffinity(pid_t tid, cpu_set_t& mask) noexcept {
+  if (FlexibleWorkers()) {
+    CPU_SET(6, &mask);
+    CPU_SET(7, &mask);
+  }
+  return sched_setaffinity(tid, sizeof(mask), &mask);
+}
+
 static void AllowWorkerCpus(pid_t tid, int limit = CPU_SETSIZE) noexcept {
   const long count = sysconf(_SC_NPROCESSORS_CONF);
   if (count < 8 || count > CPU_SETSIZE) return;
   cpu_set_t allowed;
   CPU_ZERO(&allowed);
   for (int i = 0; i < count && i < limit; ++i) CPU_SET(i, &allowed);
-  sched_setaffinity(tid, sizeof(allowed), &allowed);
+  if (limit == 6 || limit == 7) WorkerAffinity(tid, allowed);
+  else sched_setaffinity(tid, sizeof(allowed), &allowed);
 }
 
 static int HookedPthreadSetNameNp(pthread_t thread, const char* name) {
@@ -537,8 +580,7 @@ static int HookedPthreadSetNameNp(pthread_t thread, const char* name) {
           strstr(name, "Dac") != nullptr ||
           strstr(name, "Audio Worker") != nullptr) {
         // Tier 1b: Recompiled PowerPC Audio DSP (RwAudioCore Dac) + XAudio2 Audio Worker.
-        // Pin strictly to Big cores 4..5 (never slow LITTLE cores 0..3 where a 5.33 ms mix
-        // quantum could overrun, and never cpu6/cpu7 so render/GPU threads keep clean cores).
+        // Preserve CPU 4..5 on 4+3+1, let Android schedule on 4..7 on 6+2.
         int prio_res = setpriority(PRIO_PROCESS, tid, -18);
         int aff_res = -1;
         if (sysconf(_SC_NPROCESSORS_CONF) >= 8) {
@@ -546,10 +588,10 @@ static int HookedPthreadSetNameNp(pthread_t thread, const char* name) {
           CPU_ZERO(&cpuset);
           CPU_SET(4, &cpuset);
           CPU_SET(5, &cpuset);
-          aff_res = sched_setaffinity(tid, sizeof(cpuset), &cpuset);
+          aff_res = WorkerAffinity(tid, cpuset);
         }
         __android_log_print(ANDROID_LOG_INFO, "AudioPriority",
-                            "Pinned audio DSP thread '%s' (tid %d): nice -18 on Big cpus 4..5 (res=%d, aff=%d)",
+                            "Audio DSP thread '%s' (tid %d): nice -18 (res=%d, aff=%d)",
                             name, (int)tid, prio_res, aff_res);
       } else if (strstr(name, "XMA") != nullptr) {
         // Tier 1c: Dedicated XMA voice decoder thread (nice -14 on cpus 0..5).
@@ -562,12 +604,12 @@ static int HookedPthreadSetNameNp(pthread_t thread, const char* name) {
           for (int cpu = 0; cpu <= 5; ++cpu) {
             CPU_SET(cpu, &cpuset);
           }
-          aff_res = sched_setaffinity(tid, sizeof(cpuset), &cpuset);
+          aff_res = WorkerAffinity(tid, cpuset);
         } else {
           AllowWorkerCpus(tid);
         }
         __android_log_print(ANDROID_LOG_INFO, "AudioPriority",
-                            "Isolated XMA decoder thread '%s' (tid %d): nice -14 on cpus 0..5 (res=%d, aff=%d)",
+                            "XMA decoder thread '%s' (tid %d): nice -14 (res=%d, aff=%d)",
                             name, (int)tid, prio_res, aff_res);
       } else if (strstr(name, "Audio") != nullptr ||
                  strstr(name, "OpenSL") != nullptr ||
@@ -578,7 +620,7 @@ static int HookedPthreadSetNameNp(pthread_t thread, const char* name) {
         // Tier 1: Pure low-latency Audio delivery pipeline (nice -18 on cpus 0..5).
         int prio_res = setpriority(PRIO_PROCESS, tid, -18);
         __android_log_print(ANDROID_LOG_INFO, "AudioPriority",
-                            "Elevated EAS priority for audio thread '%s' (tid %d): nice -18 on cpus 0..5 (res=%d)",
+                            "Elevated EAS priority for audio thread '%s' (tid %d): nice -18 (res=%d)",
                             name, (int)tid, prio_res);
       } else if (strstr(name, "EARS") != nullptr) {
         // Tier 1.5: EA Audio/VP6 Movie Streamer (nice -12 on Big cores 4..6).
@@ -589,12 +631,12 @@ static int HookedPthreadSetNameNp(pthread_t thread, const char* name) {
           cpu_set_t cpuset;
           CPU_ZERO(&cpuset);
           for (int cpu = 4; cpu <= 6; ++cpu) CPU_SET(cpu, &cpuset);
-          aff_res = sched_setaffinity(tid, sizeof(cpuset), &cpuset);
+          aff_res = WorkerAffinity(tid, cpuset);
         } else {
           AllowWorkerCpus(tid, 6);
         }
         __android_log_print(ANDROID_LOG_INFO, "AudioPriority",
-                            "Pinned EARS streamer thread '%s' (tid %d): nice -12 on Big cpus 4..6 (res=%d, aff=%d)",
+                            "EARS streamer thread '%s' (tid %d): nice -12 (res=%d, aff=%d)",
                             name, (int)tid, prio_res, aff_res);
       } else if (strstr(name, "MoviePlayer") != nullptr) {
         dantes::menu::decoder.store(static_cast<uint32_t>(tid), std::memory_order_relaxed);
@@ -606,12 +648,12 @@ static int HookedPthreadSetNameNp(pthread_t thread, const char* name) {
           cpu_set_t cpuset;
           CPU_ZERO(&cpuset);
           for (int cpu = 4; cpu <= 6; ++cpu) CPU_SET(cpu, &cpuset);
-          aff_res = sched_setaffinity(tid, sizeof(cpuset), &cpuset);
+          aff_res = WorkerAffinity(tid, cpuset);
         } else {
           AllowWorkerCpus(tid, 6);
         }
         __android_log_print(ANDROID_LOG_INFO, "AudioPriority",
-                            "Pinned cutscene thread '%s' (tid %d): nice -10 on Big cpus 4..6 (res=%d, aff=%d)",
+                            "Cutscene thread '%s' (tid %d): nice -10 (res=%d, aff=%d)",
                             name, (int)tid, prio_res, aff_res);
       } else if (strstr(name, "Presentation") != nullptr ||
                  strstr(name, "GPU Commands") != nullptr ||
@@ -653,12 +695,12 @@ static int HookedPthreadSetNameNp(pthread_t thread, const char* name) {
           for (int cpu = 4; cpu <= 6; ++cpu) {
             CPU_SET(cpu, &cpuset);
           }
-          aff_res = sched_setaffinity(tid, sizeof(cpuset), &cpuset);
+          aff_res = WorkerAffinity(tid, cpuset);
         } else {
           AllowWorkerCpus(tid);
         }
         __android_log_print(ANDROID_LOG_INFO, "ThreadPriority",
-                            "Pinned combat worker '%s' (tid %d): nice -6 on Big cpus 4..6 (res=%d, aff=%d)",
+                            "Combat worker '%s' (tid %d): nice -6 (res=%d, aff=%d)",
                             name, (int)tid, prio_res, aff_res);
       } else if (strstr(name, "GPU VSync") != nullptr) {
         // Tier 3b: Lightweight 60 Hz VBlank timer — keep on LITTLE cores (0..3) so it never
@@ -684,7 +726,7 @@ static int HookedPthreadSetNameNp(pthread_t thread, const char* name) {
         setpriority(PRIO_PROCESS, tid, 2);
         AllowWorkerCpus(tid, 7);
         __android_log_print(ANDROID_LOG_INFO, "ThreadPriority",
-                            "Tuned shader compiler '%s' (tid %d): nice +2 on cpus 0..6",
+                            "Tuned shader compiler '%s' (tid %d): nice +2",
                             name, (int)tid);
       } else if (strstr(name, "TextureWorker") != nullptr) {
         // Tier 3a: Texture streaming worker for NPC close-ups, cinematics, and level transitions.
@@ -693,7 +735,7 @@ static int HookedPthreadSetNameNp(pthread_t thread, const char* name) {
         AllowWorkerCpus(tid, 7);
         int prio_res = setpriority(PRIO_PROCESS, tid, 0);
         __android_log_print(ANDROID_LOG_INFO, "ThreadPriority",
-                            "Tuned streaming worker '%s' (tid %d): nice 0 on cpus 0..6 (res=%d)",
+                            "Tuned streaming worker '%s' (tid %d): nice 0 (res=%d)",
                             name, (int)tid, prio_res);
       }
     }
@@ -1270,13 +1312,48 @@ static FILE* HookedRexOpenFile(const std::filesystem::path& path, const std::str
   return f;
 }
 
+// Older kernels can treat MAP_FIXED_NOREPLACE as a hint. Never report
+// success for a different address: the guest heap will fill the original
+// range, which may still contain guard pages from a released thread.
+static std::atomic<uintptr_t> g_stack_view{0};
 static void* HookedRexAllocFixed(void* base_address,
                                  size_t length,
                                  rex::memory::AllocationType allocation_type,
                                  rex::memory::PageAccess access) {
+  const uintptr_t view = g_stack_view.load(std::memory_order_acquire);
+  const uintptr_t addr = reinterpret_cast<uintptr_t>(base_address);
+  if (view && addr >= view + 0x30000000u && addr < view + 0x3F000000u &&
+      length && length <= view + 0x3F000000u - addr &&
+      ((addr | length) & 0xFFFFu) == 0 &&
+      allocation_type == rex::memory::AllocationType::kCommit &&
+      access == rex::memory::PageAccess::kReadWrite) {
+    // The 64 KiB stack heap is already reserved by MapFileView. Recommit
+    // only this allocation. XThread sets both guards again after Fill.
+    if (::mprotect(base_address, length, PROT_READ | PROT_WRITE) != 0) return nullptr;
+    ShadowSet(base_address, length, static_cast<uint8_t>(access));
+    return base_address;
+  }
   void* res = g_real_rex_alloc_fixed
                   ? g_real_rex_alloc_fixed(base_address, length, allocation_type, access)
                   : nullptr;
+  if (base_address && res && res != base_address) {
+    ::munmap(res, length);
+    // On those kernels this also happens for non-stack guest pages. Only
+    // change access inside a live reservation that we already track.
+    if (allocation_type != rex::memory::AllocationType::kCommit || !g_real_rex_protect)
+      return nullptr;
+    bool mapped = false;
+    const auto count = g_shadow_arena_count.load(std::memory_order_acquire);
+    for (uint32_t i = 0; i < count; ++i) {
+      const auto& arena = g_shadow_arenas[i];
+      if (!arena.active.load(std::memory_order_acquire)) continue;
+      const uintptr_t end = arena.end.load(std::memory_order_relaxed);
+      if (addr >= arena.begin.load(std::memory_order_relaxed) && addr < end &&
+          length <= end - addr) { mapped = true; break; }
+    }
+    if (!mapped || !g_real_rex_protect(base_address, length, access, nullptr)) return nullptr;
+    res = base_address;
+  }
   if (res) {
     const uint8_t val = (allocation_type == rex::memory::AllocationType::kReserve)
                             ? static_cast<uint8_t>(rex::memory::PageAccess::kNoAccess)
@@ -1402,6 +1479,9 @@ static void* HookedRexMapFileView(rex::memory::FileMappingHandle handle,
   void* res = g_real_rex_map_file_view
                   ? g_real_rex_map_file_view(handle, base_address, length, access, file_offset)
                   : nullptr;
+  if (res && res == base_address && file_offset == 0x40000000u && length == 0x3F000000u) {
+    g_stack_view.store(reinterpret_cast<uintptr_t>(res), std::memory_order_release);
+  }
   if (res) {
     const uint8_t val = static_cast<uint8_t>(access);
     if (length >= kMinShadowArenaBytes) {
@@ -1416,6 +1496,8 @@ static void* HookedRexMapFileView(rex::memory::FileMappingHandle handle,
 static bool HookedRexUnmapFileView(rex::memory::FileMappingHandle handle,
                                    void* base_address,
                                    size_t length) {
+  uintptr_t expected = reinterpret_cast<uintptr_t>(base_address);
+  g_stack_view.compare_exchange_strong(expected, 0, std::memory_order_acq_rel);
   ShadowSet(base_address, length, kShadowUnknown);
   ShadowDeactivate(base_address, length);
   return g_real_rex_unmap_file_view ? g_real_rex_unmap_file_view(handle, base_address, length)
@@ -3787,7 +3869,7 @@ static bool XenosMenuVideo(void* self, uint32_t indices) noexcept {
     return false;  // Resolves always go through the original command processor.
   }
   ++g_movie_draws;
-  if (indices < 3 || indices > 96 || mode != rg::xenos::EdramMode::kColorDepth)
+  if (indices < 3 || indices > 384 || mode != rg::xenos::EdramMode::kColorDepth)
     return false;
   const auto* ps = gfx->command_processor()->active_pixel_shader();
   if (!ps || !ps->is_ucode_analyzed() || ps->memexport_eM_written()) return false;
@@ -7111,6 +7193,24 @@ void PollAudioDiagnostics() noexcept {
   DrainAudioSnapshot();
 }
 
+// One native producer, one SDL consumer. Only the first slow frame in
+// each window is sampled. No formatting, locks or disk I/O on the renderer.
+struct SlowFrameSample {
+  uint64_t frame, post_ps;
+  float ms;
+  uint32_t draws, resolves;
+};
+static SlowFrameSample s_slow_sample{};
+static std::atomic<bool> s_slow_pending{false};
+static std::atomic<uint32_t> s_slow_count{0};
+void NoteSlowFrame(uint64_t frame, float ms, uint32_t draws, uint32_t resolves,
+                   uint64_t post_ps) noexcept {
+  s_slow_count.fetch_add(1, std::memory_order_relaxed);
+  if (s_slow_pending.load(std::memory_order_acquire)) return;
+  s_slow_sample = {frame, post_ps, ms, draws, resolves};
+  s_slow_pending.store(true, std::memory_order_release);
+}
+
 void LogVulkanStageProfile(uint64_t window_frames, int64_t window_ms) noexcept {
   const uint64_t submits = g_vk_prof.submits.exchange(0, std::memory_order_relaxed);
   const uint64_t submit_cbs = g_vk_prof.submit_cbs.exchange(0, std::memory_order_relaxed);
@@ -7129,6 +7229,30 @@ void LogVulkanStageProfile(uint64_t window_frames, int64_t window_ms) noexcept {
   const uint64_t gpu_hw_cbs = g_vk_prof.gpu_hw_cbs.exchange(0, std::memory_order_relaxed);
   const uint64_t gfence_ns = g_prof_gfence_ns.exchange(0, std::memory_order_relaxed);
   const uint64_t wrm_ns = g_prof_wrm_ns.exchange(0, std::memory_order_relaxed);
+
+  // Bounded diagnostics in last_boot.log, including devices without ADB.
+  static uint32_t smoke_reports = 0, slow_reports = 0;
+  const auto matched = menu::seen_events.exchange(0, std::memory_order_relaxed);
+  const auto filtered = menu::filtered_events.exchange(0, std::memory_order_relaxed);
+  const auto released = menu::released_events.exchange(0, std::memory_order_relaxed);
+  if ((matched || filtered || released) && smoke_reports < 8) {
+    ++smoke_reports;
+    WriteBootDiagnosticLine(fmt::format(
+        "SMOKE session={} matched={} filtered={} released={} frames={}",
+        menu::session.load(std::memory_order_relaxed), matched, filtered, released, window_frames));
+  }
+  if (slow_reports < 8 && s_slow_pending.load(std::memory_order_acquire)) {
+    const auto sample = s_slow_sample;
+    const auto count = s_slow_count.exchange(0, std::memory_order_relaxed);
+    s_slow_pending.store(false, std::memory_order_release);
+    ++slow_reports;
+    WriteBootDiagnosticLine(fmt::format(
+        "NATIVE-SLOW f={} ms={:.1f} draws={} resolves={} lowFx={} postDepthPS=0x{:016X} "
+        "over80={} frames={} windowMs={} waitMaxMs={:.1f} presentMaxMs={:.1f} gpuMaxMs={:.1f}",
+        sample.frame, sample.ms, sample.draws, sample.resolves,
+        int(rex::cvar::Query<bool>("dante_low_end_effects")), sample.post_ps, count,
+        window_frames, window_ms, wait_max_ns * 1e-6, pres_max_ns * 1e-6, gpu_hw_max_ns * 1e-6));
+  }
 
   const uint64_t raw_rps = g_vk_prof.raw_rp_count.exchange(0, std::memory_order_relaxed);
   const uint64_t rps = g_vk_prof.rp_count.exchange(0, std::memory_order_relaxed);

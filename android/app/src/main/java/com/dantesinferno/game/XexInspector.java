@@ -270,6 +270,26 @@ public final class XexInspector {
                 patch != null, patchMatches, false, summary);
     }
 
+    // A new import needs an exact match. Do not extend the legacy retail
+    // compatibility exception to files selected from the document picker.
+    static boolean matchesForImport(File gameDir, File candidate) throws IOException {
+        File xex = GameConfigManager.findDefaultXexInDir(gameDir);
+        if (xex == null) return false;
+        ParsedXex base = parseXexFile(xex);
+        ParsedXex patch = parseXexFile(candidate);
+        if (base.titleId != DANTE_TITLE_ID || base.imageSize != BASE_IMAGE_SIZE ||
+                base.rsaSignature == null || patch.deltaDigestSource == null ||
+                (patch.titleId != 0 && patch.titleId != DANTE_TITLE_ID) ||
+                patch.compressionType != 3 || candidate.length() <= patch.headerSize ||
+                base.tu2MarkerMatched) return false;
+        try {
+            return MessageDigest.isEqual(MessageDigest.getInstance("SHA-1").digest(base.rsaSignature),
+                    patch.deltaDigestSource);
+        } catch (java.security.NoSuchAlgorithmException unavailable) {
+            throw new IOException(unavailable);
+        }
+    }
+
     private static ParsedXex parseXexFileSafe(File f) {
         try {
             return parseXexFile(f);

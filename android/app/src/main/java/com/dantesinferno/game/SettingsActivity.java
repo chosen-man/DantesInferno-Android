@@ -25,13 +25,14 @@ public class SettingsActivity extends AppCompatActivity {
     private static final int REQUEST_CODE_DRIVER_ZIP = 2001;
     private static final int REQUEST_CODE_DLC_FILE = 2002;
     private static final int REQUEST_CODE_DLC_FOLDER = 2003;
+    private static final int REQUEST_CODE_UPDATE_PATCH = 2004;
 
     // Driver & Debug Controls
     private SwitchCompat switchUseTurnip;
     private SwitchCompat switchTurboMode;
     private SwitchCompat switchDisableDebug;
     private SwitchCompat switchA6xxCompat;
-    private SwitchCompat switchNativeRenderer;
+    private Spinner spinnerRenderer;
     private SwitchCompat switchLowEndEffects;
     private SwitchCompat switchShowFps;
     private Spinner spinnerFpsOpacity;
@@ -78,7 +79,7 @@ public class SettingsActivity extends AppCompatActivity {
     private Button btnCheckUpdates;
 
     // Track restart-required settings so toggling renderer/driver never leaves a stale process.
-    private boolean mInitialNativeRenderer;
+    private int initialRendererMode;
     private boolean mInitialUseTurnip;
     private boolean mInitialA6xxCompat;
     private String mInitialDriverName;
@@ -92,7 +93,7 @@ public class SettingsActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         GameConfigManager.ensureDriverPreferencesMigrated(this);
-        mInitialNativeRenderer = GameConfigManager.isNativeRendererEnabled(this);
+        initialRendererMode = RendererSession.mode(this);
         mInitialUseTurnip = GameConfigManager.isTurnipEnabled(this);
         mInitialA6xxCompat = GameConfigManager.isA6xxCompatEnabled(this);
         mInitialDriverName = GameConfigManager.getDriverName(this);
@@ -163,7 +164,7 @@ public class SettingsActivity extends AppCompatActivity {
 
     private void saveAndExit(boolean showSavedToast) {
         GameConfigManager.saveTomlConfig(this);
-        boolean nativeChanged = GameConfigManager.isNativeRendererEnabled(this) != mInitialNativeRenderer;
+        boolean nativeChanged = RendererSession.mode(this) != initialRendererMode;
         boolean driverChanged =
                 (GameConfigManager.isTurnipEnabled(this) != mInitialUseTurnip) ||
                 (GameConfigManager.isA6xxCompatEnabled(this) != mInitialA6xxCompat) ||
@@ -194,7 +195,7 @@ public class SettingsActivity extends AppCompatActivity {
         switchTurboMode = findViewById(R.id.switch_turbo_mode);
         switchDisableDebug = findViewById(R.id.switch_disable_debug);
         switchA6xxCompat = findViewById(R.id.switch_a6xx_compat);
-        switchNativeRenderer = findViewById(R.id.switch_native_renderer);
+        spinnerRenderer = findViewById(R.id.spinner_renderer);
         switchLowEndEffects = findViewById(R.id.switch_low_end_effects);
         switchShowFps = findViewById(R.id.switch_show_fps);
         spinnerFpsOpacity = findViewById(R.id.spinner_fps_opacity);
@@ -341,17 +342,16 @@ public class SettingsActivity extends AppCompatActivity {
             });
         }
 
-        if (switchNativeRenderer != null) {
-            switchNativeRenderer.setChecked(GameConfigManager.isNativeRendererEnabled(this));
-            switchNativeRenderer.setOnCheckedChangeListener((bv, isChecked) -> {
-                GameConfigManager.setNativeRendererEnabled(this, isChecked);
-                GameConfigManager.saveTomlConfig(this);
-                int msgRes = isChecked
-                    ? R.string.native_renderer_enabled_toast
-                    : R.string.native_renderer_disabled_toast;
-                Toast.makeText(this, msgRes, Toast.LENGTH_LONG).show();
-            });
-        }
+        setupGuardedSpinner(spinnerRenderer, R.array.renderer_modes, initialRendererMode, mode -> {
+            GameConfigManager.setRendererMode(this, mode);
+            GameConfigManager.saveTomlConfig(this);
+            updateRendererInfo();
+        });
+        updateRendererInfo();
+        SwitchCompat rescue = findViewById(R.id.renderer_rescue);
+        rescue.setChecked(RendererSession.prefs(this).getBoolean(RendererSession.RESCUE, false));
+        rescue.setOnCheckedChangeListener((v, checked) ->
+                RendererSession.prefs(this).edit().putBoolean(RendererSession.RESCUE, checked).apply());
 
         if (switchLowEndEffects != null) {
             switchLowEndEffects.setChecked(GameConfigManager.isLowEndEffectsEnabled(this));
@@ -418,6 +418,11 @@ public class SettingsActivity extends AppCompatActivity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_CODE_UPDATE_PATCH) {
+            if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null)
+                importUpdatePatch(data.getData());
+            return;
+        }
         if (requestCode == REQUEST_CODE_DRIVER_ZIP && resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
             Uri uri = data.getData();
             Toast.makeText(this, R.string.extracting_driver_package, Toast.LENGTH_SHORT).show();
@@ -478,7 +483,65 @@ public class SettingsActivity extends AppCompatActivity {
         }
     }
 
+    private void updateRendererInfo() {
+        RendererPolicy device = RendererSession.hardware(this);
+        TextView info = findViewById(R.id.renderer_advice);
+        String gpu = device.gpu.isEmpty() ? getString(R.string.renderer_unknown) : device.gpu;
+        String advice = getString(R.string.renderer_advice, RendererSession.soc(), gpu,
+                RendererSession.label(this, device.recommended), device.edge);
+        if (device.experimental) advice += "\n" + getString(R.string.renderer_experimental);
+        int active = MainActivity.activeRenderer();
+        int last = RendererSession.last(this);
+        if (active > 0 || last > 0) {
+            advice += "\n" + getString(active > 0 ? R.string.renderer_active : R.string.renderer_last,
+                    RendererSession.label(this, active > 0 ? active : last));
+        }
+        info.setText(advice);
+        if (switchLowEndEffects != null)
+            switchLowEndEffects.setEnabled(active == RendererPolicy.NATIVE ||
+                    RendererSession.mode(this) != RendererPolicy.XENOS);
+    }
+
+    private void importUpdatePatch(Uri uri) {
+        if (MainActivity.isSessionActive()) {
+            Toast.makeText(this, R.string.patch_running, Toast.LENGTH_LONG).show();
+            return;
+        }
+        Context app = getApplicationContext();
+        new Thread(() -> {
+            int message;
+            try (java.io.InputStream input = app.getContentResolver().openInputStream(uri)) {
+                PatchImport.Result result = PatchImport.install(GameConfigManager.getGameDir(app), input);
+                message = result == PatchImport.Result.INSTALLED ? R.string.patch_added :
+                        result == PatchImport.Result.EXISTS ? R.string.patch_exists : R.string.patch_mismatch;
+            } catch (java.io.IOException | RuntimeException e) {
+                message = R.string.patch_failed;
+            }
+            final int text = message;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                updateDlcStatusDisplay();
+                new androidx.appcompat.app.AlertDialog.Builder(this)
+                        .setTitle(R.string.patch_select).setMessage(text)
+                        .setPositiveButton(android.R.string.ok, null).show();
+            });
+        }, "ImportUpdatePatch").start();
+    }
+
     private void setupDlcSection() {
+        findViewById(R.id.btn_update_patch).setOnClickListener(v -> {
+            if (MainActivity.isSessionActive()) {
+                Toast.makeText(this, R.string.patch_running, Toast.LENGTH_LONG).show();
+                return;
+            }
+            new androidx.appcompat.app.AlertDialog.Builder(this)
+                    .setTitle(R.string.patch_select).setMessage(R.string.patch_guide)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(android.R.string.ok, (dialog, which) ->
+                        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                                .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQUEST_CODE_UPDATE_PATCH))
+                    .show();
+        });
         if (btnInstallDlcFile != null) {
             btnInstallDlcFile.setOnClickListener(v -> {
                 Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -556,6 +619,13 @@ public class SettingsActivity extends AppCompatActivity {
                     Toast.LENGTH_LONG).show();
         } else {
             String detail = res.errors.isEmpty() ? getString(R.string.dlc_none_found) : res.errors.get(0);
+            if (res.errors.stream().anyMatch(s -> s.contains("Title Update package"))) {
+                new androidx.appcompat.app.AlertDialog.Builder(this)
+                    .setTitle(R.string.tu_package_title)
+                    .setMessage(R.string.tu_package_help)
+                    .setPositiveButton(android.R.string.ok, null).show();
+                return;
+            }
             Toast.makeText(this, getString(R.string.dlc_install_failed, detail), Toast.LENGTH_LONG).show();
         }
     }

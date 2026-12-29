@@ -465,11 +465,48 @@
                         android:textColor="#A89884"
                         android:textSize="11sp" />
 
-                    <androidx.appcompat.widget.SwitchCompat
-                        android:id="@+id/switch_native_renderer"
+                    <TextView
+                        android:labelFor="@+id/spinner_renderer"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="@string/label_native_renderer"
+                        android:text="@string/renderer_title"
+                        android:textColor="#F4E7D1"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <Spinner
+                        android:id="@id/spinner_renderer"
+                        android:layout_width="match_parent"
+                        android:layout_height="48dp"
+                        android:background="@drawable/bg_spinner_field"
+                        android:spinnerMode="dropdown" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:layout_marginBottom="8dp"
+                        android:text="@string/renderer_help"
+                        android:textColor="#A89884"
+                        android:textSize="12sp" />
+
+                    <TextView
+                        android:id="@+id/renderer_advice"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="10dp"
+                        android:background="@drawable/bg_editor_dark"
+                        android:padding="10dp"
+                        android:lineSpacingExtra="3dp"
+                        android:textColor="#E2C797"
+                        android:textSize="12sp" />
+
+                    <androidx.appcompat.widget.SwitchCompat
+                        android:id="@+id/renderer_rescue"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="48dp"
+                        android:text="@string/rescue_next"
                         android:textColor="#F4E7D1"
                         android:textSize="13sp"
                         android:textStyle="bold" />
@@ -477,11 +514,10 @@
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:layout_marginBottom="8dp"
-                        android:text="@string/desc_native_renderer"
-                        android:textColor="#A89884"
-                        android:textSize="11sp" />
+                        android:layout_marginBottom="10dp"
+                        android:text="@string/rescue_next_help"
+                        android:textColor="#C8B8A4"
+                        android:textSize="12sp" />
 
                     <androidx.appcompat.widget.SwitchCompat
                         android:id="@+id/switch_low_end_effects"
@@ -899,6 +935,18 @@
                             android:textColor="#C9A86A"
                             android:textSize="10sp" />
                     </LinearLayout>
+
+                    <Button
+                        android:id="@+id/btn_update_patch"
+                        android:layout_width="match_parent"
+                        android:layout_height="48dp"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/inferno_action"
+                        android:text="@string/patch_select"
+                        android:textAllCaps="false"
+                        android:textColor="#D4A762"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
 
                     <Button
                         android:id="@+id/btn_install_dlc_file"

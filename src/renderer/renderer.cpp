@@ -53,6 +53,8 @@
 namespace dantes {
 void NotifyNativeFramePresented() noexcept;
 void CountNativeBlit() noexcept;
+void NoteSlowFrame(uint64_t frame, float ms, uint32_t draws, uint32_t resolves,
+                   uint64_t post_ps) noexcept;
 void WriteBootDiagnosticLine(const std::string& line);
 void ReportHudSceneFrame(uint32_t draws, bool fullscreen_video) noexcept;
 }  // namespace dantes
@@ -1911,7 +1913,7 @@ bool Start(rex::ui::Window* window, const std::filesystem::path& cache_dir, std:
     dl::ITexture* glyph = g_button_glyphs ? g_button_glyphs->Replace(hash, loaded) : nullptr;
     if (glyph) return glyph;
     return g_mod_loader ? g_mod_loader->Replace(hash, loaded) : nullptr;
-  });
+  }, [](uint64_t hash) { return g_mod_loader || ButtonGlyphs::NeedsLargeMip(hash); });
   if (!cache_dir.empty()) {
     std::error_code ec;
     g_startup_marker = cache_dir / "dante" / "startup.lock";
@@ -2746,17 +2748,12 @@ void AfterSwap(const CallArgs& a, const uint8_t* base, bool log_next_frame) {
     const bool frame_had_video = g_draw_renderer && g_draw_renderer->ConsumeVideoFrameDrawn(g_swap_draws, g_swap_resolves);
     dantes::ReportHudSceneFrame(g_swap_draws, frame_had_video && g_swap_draws <= 12u);
     static auto s_prev_slow_check = std::chrono::steady_clock::now();
-    static uint32_t s_slow_diag_count = 0;
     const auto now_slow = std::chrono::steady_clock::now();
     const float frame_ms = std::chrono::duration<float, std::milli>(now_slow - s_prev_slow_check).count();
     s_prev_slow_check = now_slow;
     const uint64_t post_ps = g_draw_renderer ? g_draw_renderer->TakeSlowFramePostPsHash() : 0;
-    if (g_frame > 120 && frame_ms > 80.0f && post_ps != 0 && s_slow_diag_count < 4u) {
-      ++s_slow_diag_count;
-      dantes::WriteBootDiagnosticLine(fmt::format(
-          "NATIVE-SLOW f={} ms={:.1f} draws={} resolves={} lowFx={} postDepthPS=0x{:016X}",
-          g_frame, frame_ms, g_swap_draws, g_swap_resolves,
-          int(rex::cvar::Query<bool>("dante_low_end_effects")), post_ps));
+    if (g_frame > 120 && frame_ms > 80.0f && frame_ms < 1000.0f) {
+      dantes::NoteSlowFrame(g_frame, frame_ms, g_swap_draws, g_swap_resolves, post_ps);
     }
   }
 #endif

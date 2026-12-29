@@ -1896,7 +1896,8 @@ bool DrawRenderer::DrawUnchecked(const rg::RegisterFile& regs, const TranslatedS
     }
 #if defined(__ANDROID__)
     if (!unused_binding && !t.is_signed && t.stage == dl::SHADER_TYPE_PIXEL &&
-        count >= 3 && count <= 96 && view && dantes::menu::IsLuma(fetch_constant)) {
+        count >= 3 && count <= 384 && view && dantes::menu::IsLuma(fetch_constant) &&
+        (count <= 96 || (shaders.pixel_info && !shaders.pixel_info->memexport_eM_written()))) {
       bool video = count <= 12 && source == 'U';
       if (!video) {
         for (const auto& b : pipeline->textures) {

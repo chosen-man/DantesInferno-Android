@@ -283,6 +283,11 @@ public class GameConfigManager {
 
     public static void ensureDriverPreferencesMigrated(Context context) {
         SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        if (!prefs.contains(RendererSession.MODE)) {
+            boolean existing = prefs.contains(PREF_NATIVE_RENDERER) || prefs.contains(PREF_DRIVER_MIGRATED_V2);
+            int mode = RendererPolicy.migrate(existing, prefs.getBoolean(PREF_NATIVE_RENDERER, false));
+            prefs.edit().putInt(RendererSession.MODE, mode).apply();
+        }
         boolean refreshConfig = !prefs.getBoolean("content_config_v30", false);
         if (!prefs.getBoolean(PREF_DRIVER_MIGRATED_V2, false)) {
             if (!prefs.contains(PREF_USE_TURNIP)) {
@@ -486,7 +491,8 @@ public class GameConfigManager {
         if (android.os.Build.VERSION.SDK_INT >= 31) {
             String soc = android.os.Build.SOC_MODEL != null ? android.os.Build.SOC_MODEL.toUpperCase() : "";
             // Use explicit SM* prefixes so MediaTek Dimensity 8350 does not falsely match Qualcomm SM8350.
-            if (soc.contains("SM8250") || soc.contains("SM8150") || soc.contains("SM8350")
+            if (soc.contains("SM8250") || soc.contains("SM8150") || soc.contains("SM8350") ||
+                    soc.contains("SM7450") || model.startsWith("sm-m556")
                     || soc.contains("SM7325") || soc.contains("SM7250")) {
                 return true;
             }
@@ -664,13 +670,14 @@ public class GameConfigManager {
     }
 
     public static boolean isNativeRendererEnabled(Context context) {
-        return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-                      .getBoolean(PREF_NATIVE_RENDERER, false);
+        int mode = RendererSession.mode(context);
+        return (mode == RendererPolicy.AUTO ? RendererSession.hardware(context).recommended : mode)
+                == RendererPolicy.NATIVE;
     }
 
-    public static void setNativeRendererEnabled(Context context, boolean enabled) {
-        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-               .edit().putBoolean(PREF_NATIVE_RENDERER, enabled).apply();
+    public static void setRendererMode(Context context, int mode) {
+        RendererSession.prefs(context).edit().putInt(RendererSession.MODE, mode)
+                .putBoolean(PREF_NATIVE_RENDERER, mode == RendererPolicy.NATIVE).apply();
     }
 
     public static boolean isLowEndEffectsEnabled(Context context) {
@@ -908,6 +915,10 @@ public class GameConfigManager {
      * Writes dantes_inferno.toml to ensure settings are persistently loaded by rex::cvar::LoadConfig
      */
     public static synchronized void saveTomlConfig(Context context) {
+        saveTomlConfig(context, isNativeRendererEnabled(context), false);
+    }
+
+    static synchronized void saveTomlConfig(Context context, boolean useNativeRenderer, boolean retry) {
         File storage = getStorageDir(context);
         if (storage == null) return;
 
@@ -919,11 +930,10 @@ public class GameConfigManager {
         boolean useTurnip = isTurnipEnabled(context) && hasCustomDriverInstalled(context);
         String effect = getPresentEffectString(context);
         int aniso = getAnisotropicValue(context);
-        boolean asyncShaders = isAsyncShadersEnabled(context);
-        int threads = getPipelineThreadsValue(context);
+        boolean asyncShaders = !retry && isAsyncShadersEnabled(context);
+        int threads = retry ? 1 : getPipelineThreadsValue(context);
         int presentMode = getVulkanPresentModeIdx(context);
 
-        boolean useNativeRenderer = isNativeRendererEnabled(context);
         sb.append("renderer = \"").append(useNativeRenderer ? "dante" : "xenos").append("\"\n");
         sb.append("dante_low_end_effects = ").append(isLowEndEffectsEnabled(context) ? "true" : "false").append("\n");
         sb.append("resolution = \"720p\"\n");
@@ -931,7 +941,7 @@ public class GameConfigManager {
         sb.append("draw_resolution_scale_x = 1\n");
         sb.append("draw_resolution_scale_y = 1\n");
         sb.append("host_present_from_non_ui_thread = false\n");
-        sb.append("store_shaders = true\n");
+        sb.append("store_shaders = ").append(!useNativeRenderer).append("\n");
         sb.append("vsync = true\n");
         sb.append("swap_post_effect = \"").append(effect).append("\"\n");
         sb.append("anisotropic_override = ").append(aniso).append("\n");
@@ -1181,6 +1191,15 @@ public class GameConfigManager {
     public static String resolveBestDriverFileName(Context context, File customDir, String metaResolvedName) {
         if (customDir == null || !customDir.isDirectory()) return null;
         // Compatibility controls GPU flags. It does not change hardware family.
-        return BootPolicy.select(customDir.listFiles(), metaResolvedName, isAdreno6xxHardware(), isMediaTek());
+        String gpu = RendererSession.hardware(context).gpu.toLowerCase(java.util.Locale.ROOT)
+                .replace("(tm)", "").replace(" ", "");
+        boolean mali = isMediaTek() || gpu.contains("mali");
+        boolean adreno = gpu.contains("adreno") || isAdreno6xxHardware();
+        File[] files = customDir.listFiles();
+        if (adreno && !mali && files != null) {
+            files = java.util.Arrays.stream(files).filter(file -> !BootPolicy.panfrost(file.getName()))
+                    .toArray(File[]::new);
+        }
+        return BootPolicy.select(files, metaResolvedName, isAdreno6xxHardware() || gpu.contains("adreno6"), mali);
     }
 }

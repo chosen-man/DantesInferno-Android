@@ -1254,11 +1254,15 @@ public class VirtualControllerLayout extends RelativeLayout {
             TextView summary = findViewById(R.id.pause_frame_summary);
             boolean ready = stats.seconds() > 0 && hostCallback != null
                     && GameConfigManager.isShowFpsEnabled(getContext());
-            summary.setVisibility(ready ? View.VISIBLE : View.GONE);
+            int actualMode = MainActivity.activeRenderer();
+            String backend = actualMode > 0 ? RendererSession.label(getContext(), actualMode) : "";
+            summary.setVisibility(ready || actualMode > 0 ? View.VISIBLE : View.GONE);
+            if (!ready) summary.setText(backend);
             if (ready) {
                 int edge = hostCallback.sessionEdge();
                 String resolution = edge > 0 ? edge + "p" : getContext().getString(R.string.native_output);
-                summary.setText(getContext().getString(R.string.pause_frame_stats, resolution,
+                summary.setText((backend.isEmpty() ? "" : backend + " · ") +
+                        getContext().getString(R.string.pause_frame_stats, resolution,
                         hostCallback.sessionCap(), stats.seconds(), stats.average(), stats.lowest()));
             }
             syncPauseOverlayControls();

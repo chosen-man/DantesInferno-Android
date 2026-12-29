@@ -41,7 +41,9 @@ class TextureCache {
                ResolveLookup resolve_lookup);
   ~TextureCache();
 
-  void SetReplacer(Replacer replacer);
+  // By default preserve level 0 for every replacement, even in light mode.
+  using NeedsLargeMip = bool (*)(uint64_t hash);
+  void SetReplacer(Replacer replacer, NeedsLargeMip needs_large_mip = nullptr);
 
   // fetch: the 6 fetch constant dwords. Returns a 2D-array view (with the
   // fetch swizzle) or null when unsupported (the caller binds a dummy).

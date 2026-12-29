@@ -21,6 +21,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 #include <thread>
 
 namespace {
@@ -282,6 +283,53 @@ REX_HOOK_RAW(sub_824EEC78) {
 REX_EXTERN(sub_8282D2E8);
 REX_HOOK_RAW(sub_8282E980) {
   sub_8282D2E8(ctx, base);
+}
+
+// In the two TU2 startup traces the virtual call at 82412768 dereferenced
+// 00000D02. The compiled initializer 8295BDB8 installs this object's two
+// fields. Only replay it for that signature and a matching TU2 vtable.
+REX_EXTERN(sub_8295BDB8);
+REX_EXTERN(__imp__sub_82412530);
+REX_HOOK_RAW(sub_82412530) {
+  constexpr uint32_t object = 0x82B64998u;
+  constexpr uint32_t table = 0x821479A4u;
+  constexpr uint32_t bad = 0xD02u;
+  // Publish the two fields together to other callers. A valid allocator
+  // takes only an acquire load after initialization.
+  static std::atomic<bool> ready{false};
+  if (!ready.load(std::memory_order_acquire)) {
+    static std::mutex repair;
+    std::lock_guard lock(repair);
+    if (!GuestRangeReadable(object, 4)) {
+      ctx.r3.u64 = 0;
+      return;
+    }
+    if (guest::Load32(base, object) == bad) {
+      if (!GuestRangeReadable(object, 8, true) || !GuestRangeReadable(table, 4) ||
+          !GuestRangeReadable(0x82169C38u, 4)) {
+        dantes::WriteBootDiagnosticLine("TU2 allocator: incompatible mapping");
+        ctx.r3.u64 = 0;
+        return;
+      }
+      const uint32_t target = guest::Load32(base, table);
+      if ((target & 3u) || target < 0x821B0000u || target >= 0x82970000u ||
+          !GuestRangeReadable(target, 4)) {
+        dantes::WriteBootDiagnosticLine("TU2 allocator: unexpected virtual method");
+        ctx.r3.u64 = 0;
+        return;
+      }
+      PPCContext init{};
+      sub_8295BDB8(init, base);
+      if (guest::Load32(base, object) != table ||
+          guest::Load32(base, object + 4) != 0x82169C38u) {
+        ctx.r3.u64 = 0;
+        return;
+      }
+      dantes::WriteBootDiagnosticLine("TU2 allocator: restored via 8295BDB8");
+    }
+    if (guest::Load32(base, object) == table) ready.store(true, std::memory_order_release);
+  }
+  __imp__sub_82412530(ctx, base);
 }
 
 // GPU fence polling spin helper (TU2 0x827D5650)

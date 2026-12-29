@@ -118,6 +118,16 @@ static bool Prepare(PPCContext& ctx, uint8_t* base) {
 }
 }  // namespace dantes::menu
 
+// Only count images on the active presentation path. Positive = native,
+// negative = Xenos, zero = neither path has shown a frame yet.
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_dantesinferno_game_MainActivity_nativePresentedState(JNIEnv*, jclass) {
+  const bool native = dantes::IsXenosHostRenderingDisabled();
+  const jlong frames = static_cast<jlong>(dantes::PresentedFrames());
+  if (native != dantes::IsXenosHostRenderingDisabled()) return 0;
+  return native ? frames : -frames;
+}
+
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_dantesinferno_game_MainActivity_nativeMenuSnapshot(JNIEnv*, jclass) {
   return static_cast<jlong>(dantes::menu::visible.load());

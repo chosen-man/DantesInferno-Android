@@ -46,6 +46,7 @@ class ButtonGlyphs {
   void SetBindings(const KeyBindings& bindings);
 
   // TextureCache::Replacer.
+  static bool NeedsLargeMip(uint64_t hash);
   Diligent::ITexture* Replace(uint64_t content_hash, const TextureCache::LoadedTexture* loaded);
 
  private:

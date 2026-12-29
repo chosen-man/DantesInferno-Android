@@ -2127,6 +2127,12 @@ void ButtonGlyphs::SetBindings(const KeyBindings& bindings) {
   ++impl_->bindings_generation;
 }
 
+bool ButtonGlyphs::NeedsLargeMip(uint64_t hash) {
+  // Only the execution prompt can be both >=512 in each dimension and mipped.
+  for (const auto& t : kTriggerButtonMaps) if (t.hash == hash) return true;
+  return false;
+}
+
 dl::ITexture* ButtonGlyphs::Replace(uint64_t content_hash,
                                     const TextureCache::LoadedTexture* loaded) {
   Impl& m = *impl_;

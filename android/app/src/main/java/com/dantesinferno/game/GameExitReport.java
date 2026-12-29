@@ -31,7 +31,7 @@ final class GameExitReport {
     static void mark(Context context, boolean nativeRenderer, int edge, int profile) {
         if (Build.VERSION.SDK_INT < 30) return;
         try {
-            String summary = "DI30 renderer=" + (nativeRenderer ? "dante" : "xenos")
+            String summary = "DI30r3 renderer=" + (nativeRenderer ? "dante" : "xenos")
                     + " edge=" + edge + " profile=" + profile;
             context.getSystemService(ActivityManager.class).setProcessStateSummary(
                     summary.getBytes(StandardCharsets.US_ASCII));
@@ -55,7 +55,7 @@ final class GameExitReport {
                     reason != ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE) continue;
             byte[] bytes = e.getProcessStateSummary();
             String session = bytes == null ? "" : new String(bytes, StandardCharsets.US_ASCII);
-            if (!session.matches("DI(?:29|30) renderer=(dante|xenos) edge=[0-9]+ profile=[0-9]+")) {
+            if (!session.matches("DI(?:29|30|30r3|31) renderer=(dante|xenos) edge=[0-9]+ profile=[0-9]+")) {
                 session = "unknown session (could predate update)";
             }
             String report = "Android process exit, UTC epoch ms=" + e.getTimestamp()

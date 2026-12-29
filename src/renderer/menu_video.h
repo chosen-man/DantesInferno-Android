@@ -44,19 +44,31 @@ inline bool ShouldOmit(SmokeGuard& guard, const gpu::xenos::xe_gpu_texture_fetch
       address + span > guest::kPhysicalMemorySize - 65536u) return false;
   constexpr uint32_t swap[4] = {0, 1, 3, 2};
   const uint32_t byte_xor = swap[uint32_t(f.endianness)];
-  const auto sample = SampleSmoke([&](uint32_t x, uint32_t y) {
+  const auto at = [&](uint32_t x, uint32_t y) {
     uint32_t pos = f.tiled ? uint32_t(gpu::texture_util::GetTiledOffset2D(x,y,pitch,0))
                            : y * pitch + x;
     return physical[address + (pos ^ byte_xor)];
-  });
+  };
+  auto sample = SampleSmoke(at);
+  // Some movies are stored bottom-up. Only try the reverse orientation
+  // for a dark top and bright lower left. Require the stricter fingerprint.
+  if (!sample.matches && at(420, 20) < 48 && at(420, 699) > 80) {
+    const auto reversed = SampleSmoke([&](uint32_t x, uint32_t y) { return at(x, 719 - y); });
+    if (reversed.backdrop) sample = reversed;
+  }
   return guard.observe(sample, decoder.load(std::memory_order_relaxed));
 }
+
+inline std::atomic<uint32_t> seen_events{0}, filtered_events{0}, released_events{0};
 
 inline void Finish(SmokeGuard& guard, const char* backend, uint32_t draws,
                    uint32_t resolves) noexcept {
   const auto event = guard.finish(draws, resolves, decoder.load(std::memory_order_relaxed));
   using Event = SmokeGuard::Event;
   if (event == Event::None) return;
+  if (event == Event::Seen) seen_events.fetch_add(1, std::memory_order_relaxed);
+  if (event == Event::Filtered) filtered_events.fetch_add(1, std::memory_order_relaxed);
+  if (event == Event::Released) released_events.fetch_add(1, std::memory_order_relaxed);
   // A sparse background may repeatedly enter/leave the guard. Do not flood
   // logcat or issue a file write from either render thread.
   static std::atomic<uint32_t> logged{0};

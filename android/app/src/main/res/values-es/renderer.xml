@@ -1,0 +1,27 @@
+<resources>
+    <string-array name="renderer_modes">
+        <item>Automático</item>
+        <item>Nativo</item>
+        <item>Emulado (Xenos)</item>
+    </string-array>
+    <string name="renderer_title">Cómo se dibuja el juego</string>
+    <string name="renderer_help">Solo se usa un modo. Automático elige según tu equipo. Si cambias de modo, la aplicación se reiniciará.</string>
+    <string name="renderer_advice">%1$s · %2$s\nSugerencia inicial · %3$s · %4$dp</string>
+    <string name="renderer_unknown">GPU por identificar</string>
+    <string name="renderer_experimental">Compatibilidad en pruebas. Si hay tirones, prueba 540p y 30 FPS con el controlador del sistema.</string>
+    <string name="renderer_active">Modo en uso · %1$s</string>
+    <string name="renderer_last">Última partida · %1$s</string>
+    <string name="renderer_safe">Recuperación · %1$s · 540p · 30 FPS. Tus ajustes se conservan.</string>
+    <string name="renderer_fallback">El modo nativo no arrancó. Se está usando %1$s.</string>
+    <string name="tu_package_title">Este archivo actualiza el juego</string>
+    <string name="tu_package_help">Este paquete no se instala como extra. Si ya tienes default.xexp, usa la opción Instalar default.xexp en esta pantalla. Xbox Live no está disponible.</string>
+    <string name="rescue_next">Recuperación en el próximo inicio</string>
+    <string name="rescue_next_help">Si la pantalla queda negra, prueba el otro modo una vez con el controlador del sistema, 540p y 30 FPS. También se activa tras dos inicios interrumpidos. Conserva tus partidas.</string>
+    <string name="patch_select">Instalar default.xexp</string>
+    <string name="patch_guide">Elige el archivo default.xexp ya extraído de tu actualización TU2. Se añadirá a la carpeta activa si corresponde al juego. No se admiten paquetes completos. Xbox Live no está disponible.</string>
+    <string name="patch_running">Sal de la partida antes de instalar la actualización.</string>
+    <string name="patch_added">Archivo añadido. Al volver a iniciar el juego, comprueba si funciona con tu versión.</string>
+    <string name="patch_exists">Ya existe un parche en esa carpeta. Se ha conservado.</string>
+    <string name="patch_mismatch">No se añadió el archivo. Comprueba que el juego base esté completo y que hayas elegido el default.xexp correspondiente.</string>
+    <string name="patch_failed">No se pudo leer o guardar el archivo. Comprueba los permisos y el espacio libre.</string>
+</resources>

@@ -334,6 +334,7 @@ struct TextureCache::Impl {
   dl::IDeviceContext* context;
   ResolveLookup resolve_lookup;
   Replacer replacer;
+  NeedsLargeMip needs_large_mip = nullptr;
   // Key: XXH3 of the fetch dwords identifying the texture data.
   std::unordered_map<uint64_t, GuestTextureEntry> textures;
   std::unordered_map<ViewKey, dl::RefCntAutoPtr<dl::ITextureView>, ViewKeyHash> views;
@@ -701,7 +702,9 @@ struct TextureCache::Impl {
   // the base address, levels 1+ from the mip address, levels at or past the
   // packed level from inside the packed mip tail.
   struct LoadedLevels {
-    std::vector<uint8_t> data;
+    std::vector<uint8_t> large_data;
+    size_t bytes = 0;
+    uint32_t first_mip = 0;
     std::vector<dl::TextureSubResData> subresources;
     uint32_t width = 0, height = 0, array_size = 1, levels = 1;
   };
@@ -779,17 +782,33 @@ struct TextureCache::Impl {
     out.height = height;
     out.array_size = array_size;
     out.levels = max_level + 1;
+    // Decide once for staging and decoding. Never change an existing GPU
+    // texture's dimensions, even if the user toggles light effects.
+    if (!bc_supported && IsBcFormat(host.format)) {
+      out.first_mip = entry.texture ? std::min(entry.mip_skip, max_level) :
+          uint32_t(cached_low_end_effects && max_level && width >= 512 && height >= 512);
+    }
+    const bool keep_base = out.first_mip && replacer &&
+                           (!needs_large_mip || needs_large_mip(content_hash));
+    const uint32_t start = keep_base ? 0u : out.first_mip;
     size_t slice_bytes = 0;
-    for (uint32_t level = 0; level <= max_level; ++level) {
+    for (uint32_t level = start; level <= max_level; ++level) {
       uint32_t lw = std::max(width >> level, 1u), lh = std::max(height >> level, 1u);
       slice_bytes += size_t((lw + bw - 1) / bw) * ((lh + bh - 1) / bh) * bpb;
     }
-    if (!Allocate(out.data, slice_bytes * array_size, "2D/cube")) return false;
+    if (!array_size || !slice_bytes || slice_bytes > kMaxTextureBytes / array_size) return false;
+    out.bytes = slice_bytes * array_size;
+    // Upload and replacement are synchronous. Share the existing render-thread
+    // staging buffer for frequent updates, release large outliers after upload.
+    auto& data = out.bytes <= kReuseDecodedLimit ? staging : out.large_data;
+    if (!Allocate(data, out.bytes, "2D/cube")) return false;
     out.subresources.clear();
     out.subresources.reserve(size_t(array_size) * out.levels);
     size_t offset = 0;
     for (uint32_t slice = 0; slice < array_size; ++slice) {
-      for (uint32_t level = 0; level <= max_level; ++level) {
+      // Preserve [slice * levels + level] indexing, including cube faces.
+      for (uint32_t level = 0; level < start; ++level) out.subresources.emplace_back();
+      for (uint32_t level = start; level <= max_level; ++level) {
         uint32_t lw = std::max(width >> level, 1u), lh = std::max(height >> level, 1u);
         uint32_t blocks_x = (lw + bw - 1) / bw, blocks_y = (lh + bh - 1) / bh;
         bool is_base = level == 0;
@@ -803,7 +822,7 @@ struct TextureCache::Impl {
           rg::texture_util::GetPackedMipOffset(width, height, 1, format, level, ox, oy, oz);
         }
         uint32_t pitch_bytes = storage.row_pitch_bytes;
-        uint8_t* dst = out.data.data() + offset;
+        uint8_t* dst = data.data() + offset;
         offset += size_t(blocks_x) * blocks_y * bpb;
         auto endian = xenos::Endian(fetch.endianness);
         for (uint32_t y = 0; y < blocks_y; ++y) {
@@ -846,23 +865,15 @@ struct TextureCache::Impl {
     std::vector<dl::TextureSubResData> decoded_subresources;
     const dl::TextureSubResData* sub_ptr = levels.subresources.data();
     size_t sub_count = levels.subresources.size();
-    size_t total_bytes = levels.data.size();
+    size_t total_bytes = levels.bytes;
     uint32_t out_w = levels.width;
     uint32_t out_h = levels.height;
     uint32_t out_levels = levels.levels;
-    uint32_t first_mip = 0;
+    const uint32_t first_mip = levels.first_mip;
     dl::TEXTURE_FORMAT target_fmt =
         host.typeless != dl::TEX_FORMAT_UNKNOWN ? host.typeless : host.format;
 
     if (decode_bc) {
-      // Optional low-end Mali mode: skip mip 0 for large (>=512px) mipped BC textures
-      // (4x less VRAM & L2 bandwidth on SW-decoded particle/scene atlases; UI has 1 mip).
-      const uint32_t wanted_skip =
-          (cached_low_end_effects && levels.levels > 1 && levels.width >= 512 &&
-           levels.height >= 512)
-              ? 1u
-              : 0u;
-      first_mip = entry.texture ? std::min(entry.mip_skip, levels.levels - 1u) : wanted_skip;
       out_w = std::max(levels.width >> first_mip, 1u);
       out_h = std::max(levels.height >> first_mip, 1u);
       out_levels = levels.levels - first_mip;
@@ -985,7 +996,10 @@ TextureCache::TextureCache(dl::IRenderDevice* device, dl::IDeviceContext* contex
 
 TextureCache::~TextureCache() = default;
 
-void TextureCache::SetReplacer(Replacer replacer) { impl_->replacer = std::move(replacer); }
+void TextureCache::SetReplacer(Replacer replacer, NeedsLargeMip needs_large_mip) {
+  impl_->replacer = std::move(replacer);
+  impl_->needs_large_mip = needs_large_mip;
+}
 
 dl::ITextureView* TextureCache::GetView2D(const uint32_t fetch_dwords[6], const uint8_t* base,
                                           uint64_t frame, char* source, bool is_signed) {

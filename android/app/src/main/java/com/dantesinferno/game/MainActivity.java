@@ -138,6 +138,16 @@ public class MainActivity extends SDLActivity {
     private float mRequestedHz;
     private float mReportedHz;
     private int mSessionEdge;
+    private RendererSession rendererSession;
+
+    static int activeRenderer() {
+        MainActivity a = sActiveSession;
+        return a != null && !a.isFinishing() && a.rendererSession != null ? a.rendererSession.actual : -1;
+    }
+
+    private int configuredFpsMode() {
+        return rendererSession.safe ? GamePerformance.FPS_MODE_30 : GameConfigManager.getFpsLimitIdx(this);
+    }
     private final Handler mDisplayHandler = new Handler(Looper.getMainLooper());
     private DisplayManager mDisplayManager;
     private final GamePerformance.AutoCadence mCadence = new GamePerformance.AutoCadence();
@@ -234,6 +244,7 @@ public class MainActivity extends SDLActivity {
     public static native void nativeGetIsoProgress(long[] out);
     public static native String nativeGetLastBootError();
     public static native long nativeGetGuestFrameCount();
+    private static native long nativePresentedState();
     public static native long nativeGetFastFrames();
     public static native int nativeGetHudSceneMode();
     static native long nativeMenuSnapshot();
@@ -369,7 +380,10 @@ public class MainActivity extends SDLActivity {
         if (sActiveSession == null) prepareGraphicsCaches();
         // Apply saved options before creating the SDL surface.
         GameConfigManager.ensureDriverPreferencesMigrated(this);
-        mConfiguredFpsMode = GameConfigManager.getFpsLimitIdx(this);
+        String iso = getIntent().getStringExtra(GameConfigManager.EXTRA_ISO_PATH);
+        rendererSession = new RendererSession(this, resolveSelectedEngineLib(), iso != null && !iso.isEmpty());
+        rendererSession.arm();
+        mConfiguredFpsMode = configuredFpsMode();
         selectDisplayMode();
 
         super.onCreate(savedInstanceState);
@@ -437,7 +451,10 @@ public class MainActivity extends SDLActivity {
                     getFilesDir(), getCacheDir(), ready);
             SharedPreferences.Editor progress = prefs.edit()
                     .putString("gpu_epoch_v1", epoch).putInt("gpu_ready_v1", result.ready);
-            if (changed) progress.remove(XENOS_PENDING);
+            if (changed) {
+                progress.remove(XENOS_PENDING);
+                RendererSession.clearAttempts(progress);
+            }
             progress.apply();
             cacheStatus = (result.ready == GraphicsCacheEpoch.ALL ? "fresh" : "retry")
                     + "-" + result.moved;
@@ -468,7 +485,19 @@ public class MainActivity extends SDLActivity {
             // An elapsed timer cannot tell an ISO install or a black screen from
             // a successful launch. Wait for actual guest swaps, then stop polling.
             long frames = nativeGetGuestFrameCount();
-            if (frames >= (trackingXenos ? 300 : 2)) {
+            long shown = nativePresentedState();
+            if (frames >= 2 && Math.abs(shown) >= 2 && rendererSession.actual < 0) {
+                rendererSession.presented(MainActivity.this, shown > 0);
+                GameExitReport.mark(MainActivity.this, shown > 0, mSessionEdge,
+                        GameConfigManager.getPerfProfileIdx(MainActivity.this));
+                int msg = rendererSession.safe ? R.string.renderer_safe :
+                        rendererSession.nativeMode != (shown > 0) ? R.string.renderer_fallback : R.string.renderer_active;
+                Toast.makeText(MainActivity.this, getString(msg,
+                        RendererSession.label(MainActivity.this, rendererSession.actual)), Toast.LENGTH_LONG).show();
+                if (mTurnipActive) GameConfigManager.markTurnipLaunchInProgress(MainActivity.this, false);
+            }
+            if (frames >= 300 && Math.abs(shown) >= 60 && rendererSession.actual > 0) {
+                rendererSession.confirmed();
                 finishBootTracking();
             } else {
                 mDisplayHandler.postDelayed(this, 750L);
@@ -477,6 +506,7 @@ public class MainActivity extends SDLActivity {
     };
 
     private void finishBootTracking() {
+        rendererSession.disarm();
         mDisplayHandler.removeCallbacks(bootProgress);
         mBootConfirmed = true;
         if (trackingXenos) {
@@ -493,7 +523,7 @@ public class MainActivity extends SDLActivity {
         String hookLibDir = getApplicationInfo().nativeLibraryDir;
         SharedPreferences prefs = getSharedPreferences(PREF_NAME, MODE_PRIVATE);
 
-        boolean useTurnip = prefs.getBoolean(GameConfigManager.PREF_USE_TURNIP, false);
+        boolean useTurnip = !rendererSession.safe && prefs.getBoolean(GameConfigManager.PREF_USE_TURNIP, false);
         boolean turbo = GameConfigManager.isTurboEnabled(this);
         String driverName = GameConfigManager.getDriverName(this);
 
@@ -514,19 +544,20 @@ public class MainActivity extends SDLActivity {
         if (!BootPolicy.allowAdrenoTurbo(custom, driverName, GameConfigManager.isMediaTek())) {
             turbo = false;
         }
-        boolean nativeMode = GameConfigManager.isNativeRendererEnabled(this);
+        boolean nativeMode = rendererSession.nativeMode;
         String engine = resolveSelectedEngineLib();
-        boolean retry = BootPolicy.retryXenos(prefs.getString(XENOS_PENDING, null), engine, custom, nativeMode);
+        boolean retry = rendererSession.safe ||
+                (!hasPendingIso && BootPolicy.retryXenos(prefs.getString(XENOS_PENDING, null), engine, custom, nativeMode));
         trackingXenos = !hasPendingIso && !custom && !nativeMode && !retry;
         mBootConfirmed = false;
         prefs.edit().putString(XENOS_PENDING, trackingXenos ? engine : null).apply();
         if (retry) {
-            Log.w(TAG, "Interrupted Xenos startup: single system retry without command batching");
+            Log.w(TAG, "Interrupted startup, one system retry without command batching");
         }
         try {
             String probe = System.getenv("DANTES_XEX_PROBE");
             android.system.Os.setenv("DANTES_XEX_PROBE", (probe == null ? engine : probe)
-                    + " build=reports30-r2 gpuCache=" + cacheStatus + " requested=" + (custom ? "custom" : "system")
+                    + " build=compat30-r3 gpuCache=" + cacheStatus + " requested=" + (custom ? "custom" : "system")
                     + " safeRetry=" + retry, true);
         } catch (Exception e) {
             Log.w(TAG, "Could not extend boot diagnostics");
@@ -581,22 +612,19 @@ public class MainActivity extends SDLActivity {
         if (internalDir != null) {
             setInternalFilesDirEnv(internalDir.getAbsolutePath());
         }
-        GameConfigManager.saveTomlConfig(this);
+        GameConfigManager.saveTomlConfig(this, nativeMode, retry);
         int resScale = 1;
         boolean vsync = true;
         String presentEffect = GameConfigManager.getPresentEffectString(this);
         boolean asyncShaders = retry ? false : GameConfigManager.isAsyncShadersEnabled(this);
         int pipelineThreads = retry ? 1 : GameConfigManager.getPipelineThreadsValue(this);
-        if (!hasPendingIso && (trackingXenos || mTurnipActive)) {
-            mDisplayHandler.postDelayed(bootProgress, 750L);
-        }
         int presentMode = GameConfigManager.getVulkanPresentModeIdx(this);
         int anisotropic = GameConfigManager.getAnisotropicValue(this);
 
         Log.i(TAG, String.format("Applying graphics config: resScale=%d, vsync=%b, effect=%s, asyncShaders=%b, threads=%d, presentMode=%d, aniso=%d",
             resScale, vsync, presentEffect, asyncShaders, pipelineThreads, presentMode, anisotropic));
 
-        boolean useNativeRenderer = GameConfigManager.isNativeRendererEnabled(this);
+        boolean useNativeRenderer = nativeMode;
         boolean lowEndEffects = GameConfigManager.isLowEndEffectsEnabled(this);
         Log.i(TAG, "Applying native renderer mode: " + (useNativeRenderer ? "dante (DiligentCore Vulkan)" : "xenos")
                 + ", lowEndEffects=" + lowEndEffects);
@@ -841,6 +869,7 @@ public class MainActivity extends SDLActivity {
     }
 
     private int selectOutputEdge(Context context) {
+        if (rendererSession.safe) return 540;
         int setting = GameConfigManager.getResolutionScaleIdx(context);
         PowerManager power = context.getSystemService(PowerManager.class);
         boolean severe = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && power != null
@@ -1042,7 +1071,7 @@ public class MainActivity extends SDLActivity {
     protected void onResume() {
         super.onResume();
         mGameResumed = true;
-        mConfiguredFpsMode = GameConfigManager.getFpsLimitIdx(this);
+        mConfiguredFpsMode = configuredFpsMode();
         mLastSelectedDisplayId = -1;
         mLastSurfaceRate = Float.NaN;
         watchBatteryForAuto();
@@ -1058,7 +1087,8 @@ public class MainActivity extends SDLActivity {
             if (mDisplayManager != null) mDisplayManager.registerDisplayListener(mDisplayListener, mDisplayHandler);
         }
         scheduleRefreshCheck();
-        if (!mBootConfirmed && (trackingXenos || mTurnipActive)) {
+        if (!mBootConfirmed) {
+            rendererSession.arm();
             mDisplayHandler.removeCallbacks(bootProgress);
             mDisplayHandler.postDelayed(bootProgress, 750L);
         }
@@ -1073,6 +1103,7 @@ public class MainActivity extends SDLActivity {
 
     @Override
     protected void onPause() {
+        if (rendererSession != null) rendererSession.disarm();
         mGameResumed = false;
         if (mBatteryListening) {
             unregisterReceiver(mBatteryMonitor);
